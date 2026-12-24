@@ -109,7 +109,7 @@ async function handle(req: Request): Promise<Response> {
 
     if (action === 'room_profiles') {
       const { data: members, error } = await db.from('pz_lobby_members').select('id,phone,display_name')
-        .eq('court_code', courtCode).eq('room_code', auth.roomCode).is('left_at', null);
+        .eq('court_code', courtCode).eq('room_code', auth.roomCode).order('joined_at', { ascending: false }).limit(300);
       if (error) throw error;
       // Match lobby members to private identity hashes server-side. Only public profile
       // id/name/avatar fields are returned; phone numbers and hashes never leave the Edge Function.
@@ -196,8 +196,8 @@ async function handle(req: Request): Promise<Response> {
         const cs = comments.filter((x: any) => x.post_id === p.id);
         return { ...p, author: author ? { id: author.id, display_name: author.display_name, avatar_url: publicUrl(db, author.avatar_path) } : null,
           media: (Array.isArray(p.media) ? p.media : []).map((m: any) => ({ ...m, url: publicUrl(db, m.path) })),
-          reaction_count: rs.length, my_reaction: rs.find((x: any) => x.profile_id === profile.id)?.reaction || null,
-          comment_count: cs.length, comments_preview: cs.slice(-2).map((c: any) => { const u: any = cpMap.get(c.profile_id); return { id:c.id,content:c.content,created_at:c.created_at,author_name:u?.display_name || 'Thành viên',avatar_url:publicUrl(db,u?.avatar_path) }; }) };
+          reaction_count: rs.length, reaction_counts: rs.reduce((acc: Record<string,number>, x: any) => { acc[x.reaction]=(acc[x.reaction]||0)+1; return acc; }, {}), my_reaction: rs.find((x: any) => x.profile_id === profile.id)?.reaction || null,
+          comment_count: cs.length, comments_preview: cs.slice(-2).map((c: any) => { const u: any = cpMap.get(c.profile_id); return { id:c.id,content:c.content,parent_comment_id:c.parent_comment_id,created_at:c.created_at,author_name:u?.display_name || 'Thành viên',avatar_url:publicUrl(db,u?.avatar_path) }; }) };
       });
       return json({ ok: true, profile, items, has_more: items.length === limit, next_before: items.length ? items[items.length - 1].created_at : null });
     }
@@ -229,7 +229,7 @@ async function handle(req: Request): Promise<Response> {
 
     if (action === 'react_toggle') {
       const postId = String(input.post_id || ''), reaction = String(input.reaction || 'like');
-      if (!uuidRe.test(postId) || !['like','love','haha','wow','clap'].includes(reaction)) return json({ error: 'Lượt cảm xúc không hợp lệ.' }, 400);
+      if (!uuidRe.test(postId) || !['like','love','haha','wow','clap','sad','angry'].includes(reaction)) return json({ error: 'Lượt cảm xúc không hợp lệ.' }, 400);
       const { data: post, error: pe } = await db.from('pz_community_posts').select('id').eq('id', postId).eq('court_code', courtCode).eq('is_deleted', false).maybeSingle();
       if (pe || !post) return json({ error: 'Không tìm thấy bài viết.' }, 404);
       const { data: existing, error: re } = await db.from('pz_community_reactions').select('id,reaction').eq('post_id', postId).eq('profile_id', profile.id).maybeSingle();
