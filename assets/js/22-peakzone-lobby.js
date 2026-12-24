@@ -24,7 +24,8 @@
   let me = null;                    // { court, room, phone, sessionId, token, id, ready }
   let channel = null, tab = 'list', joining = false, blockedSession = '';
   let memberView = 'all', ownerView = 'all';
-  let cursor = null, pulling = false, noServer = false;
+  let cursor = null, pulling = false, pullAgain = false, noServer = false;
+  let lastLobbyRefreshAt = 0, chatSyncTimer = null;
   let chatSending = false, voiceRecorder = null, voiceChunks = [], voiceStream = null;
   let voiceAudioContext = null, voiceProcessor = null, voiceSource = null, voicePcmBuffers = [], voiceFallbackRecording = false;
   let voiceDraftBlob = null, voiceDraftParts = [], voiceDraftUrl = '', voiceMime = 'audio/webm';
@@ -548,7 +549,12 @@
   async function refresh() {
     if (!me) return;
     await fetchList(me.court, me.room, { kind: 'member', token: me.token });
-    renderPanel();
+    lastLobbyRefreshAt = Date.now();
+    const chatIsVisible = !!($('pzl') && !$('pzl').hidden && tab === 'chat' && !$('pzlPane-chat')?.hidden);
+    // While the user is reading chat, update only its lightweight headers/conversation list.
+    // Do not rebuild the whole lobby panel underneath the open conversation.
+    if (chatIsVisible) { renderConversations(); renderChat(); }
+    else renderPanel();
   }
   function drop(tellServer) {
     if (!me) return;
@@ -586,7 +592,8 @@
     me.ready = pzSocialOnlySession() || p.social ? false : !!p.ready;
     me.social = !!(pzSocialMode() || p.social);
     keep();
-    await refresh();
+    // Keep the session heartbeat frequent, but do not rebuild the lobby/chat panel every few seconds.
+    if (Date.now() - lastLobbyRefreshAt >= 15000) await refresh();
   }
   async function ownerLoungeTick() {
     if (!me?.isOwnerLounge) return;
@@ -598,7 +605,7 @@
       toast('Phiên giao lưu của chủ sân đã hết hạn. Hãy vào lại sảnh từ mục Sảnh chờ.', 'warning');
       return;
     }
-    await refresh();
+    if (Date.now() - lastLobbyRefreshAt >= 15000) await refresh();
   }
 
   async function editMyTimeSlots() {
@@ -725,7 +732,14 @@
       .on('broadcast', { event: 'rtc' }, ({ payload }) => {
         if (shouldProcessRtc(payload || {})) onRtc(payload || {}).catch(e => console.warn('[PeakZone realtime call]', e));
       })
-      .subscribe(status => { if (status === 'SUBSCRIBED' && game) send('g', { type: 'sync', to: game.foe, gid: game.gid, kind: game.kind, moves: game.moves, foeWhite: !game.white }); });
+      .on('broadcast', { event: 'chat' }, ({ payload }) => receiveRealtimeChatEvent(payload || {}))
+      .subscribe(status => {
+        if (status === 'SUBSCRIBED') {
+          if (game) send('g', { type: 'sync', to: game.foe, gid: game.gid, kind: game.kind, moves: game.moves, foeWhite: !game.white });
+          // One incremental catch-up on first connection/reconnection; no timed message refresh loop.
+          pull();
+        }
+      });
   }
   const myName = () => me?.isOwnerLounge ? 'Chủ sân' : ((cache[me.room] || []).find(e => e.id === me.id)?.name || session.name || 'Khách');
   const send = (event, payload) => channel && channel.send({ type: 'broadcast', event, payload: Object.assign({ from: me.id, name: myName() }, payload) });
@@ -740,8 +754,9 @@
     const res = await rpcWithTimeout('pz_room_send', { p_token: me.token, p_event: event, p_payload: outgoing }, mediaPost ? 30000 : 15000);
     const status = String(res?.status || 'unknown');
     if (status === 'ok') {
-      // RTC is also broadcast instantly to connected members; the DB pull remains
-      // the durable fallback for sleeping/background tabs and missed broadcasts.
+      // Chat is persisted first; the server response carries the canonical event ID/payload.
+      // Broadcast then updates connected clients without replacing the message list.
+      if (event === 'chat') publishCommittedChatEvent(res);
       if (event === 'rtc' && channel) {
         try { await channel.send({ type: 'broadcast', event: 'rtc', payload: outgoing }); }
         catch (broadcastError) { console.warn('[PeakZone RTC broadcast]', broadcastError); }
@@ -765,12 +780,45 @@
       reaction_denied: 'Không thể thả cảm xúc cho tin nhắn này.',
       invalid_read: 'Không xác nhận được trạng thái đã xem.'
     };
-    const message = messages[status] || `Máy chủ chưa lưu tin nhắn (mã: ${status}). Hãy kiểm tra kết nối và SQL40.`;
+    const message = messages[status] || `Máy chủ chưa lưu tin nhắn (mã: ${status}). Hãy kiểm tra kết nối và SQL42.`;
     if (status === 'muted') { toast(message, 'error'); await pull(); return false; }
     throw new Error(message);
   }
   const signal = payload => (me ? post('rtc', payload).catch(fail) : Promise.resolve());
   let pullWarning = '';
+  function publishCommittedChatEvent(result) {
+    const eventId = Number(result?.eventId) || 0;
+    const raw = result?.payload;
+    if (!eventId || !raw || typeof raw !== 'object') {
+      // The updated SQL RPCs are required for event IDs and lossless realtime delivery.
+      console.warn('[PeakZone chat realtime] Missing event payload from Supabase RPC; use the updated SQL migrations.');
+      return false;
+    }
+    const payload = Object.assign({}, raw, { eventId });
+    // Do not move the null history cursor: the first pull must still load the full history.
+    if (cursor !== null) cursor = Math.max(Number(cursor) || 0, eventId);
+    addChat(payload);
+    // The room topic is a public broadcast channel. Send only an event ID, never
+    // message text/media/private recipient data; clients fetch authorized payloads via RPC.
+    // Media chunks are announced only by their *_done event to batch the transfer.
+    const kind = String(payload.kind || 'text');
+    const isPartialMedia = kind === 'voice_chunk' || kind === 'video_chunk';
+    if (channel && !isPartialMedia) {
+      channel.send({ type: 'broadcast', event: 'chat', payload: { eventId } })
+        .then(result => { if (result && result !== 'ok') console.warn('[PeakZone chat broadcast]', result); })
+        .catch(error => console.warn('[PeakZone chat broadcast]', error));
+    }
+    return true;
+  }
+  function receiveRealtimeChatEvent(signal) {
+    const eventId = Number(signal?.eventId) || 0;
+    if (!eventId) return;
+    // A delayed commit may have an ID older than the current cursor; move the
+    // catch-up window back so it cannot be skipped.
+    if (cursor !== null && eventId < Number(cursor) - 12) cursor = eventId;
+    if (chatSyncTimer) clearTimeout(chatSyncTimer);
+    chatSyncTimer = setTimeout(() => { chatSyncTimer = null; pull(); }, 180);
+  }
   function shouldProcessRtc(payload) {
     const sentAt = Date.parse(payload?.sentAt || '');
     if (!Number.isFinite(sentAt) || Date.now() - sentAt > RTC_SIGNAL_TTL_MS) return false;
@@ -787,7 +835,8 @@
     return true;
   }
   async function pull() {
-    if (!me || pulling || noServer) return;
+    if (!me || noServer) return;
+    if (pulling) { pullAgain = true; return; }
     pulling = true;
     const mine = me.token;
     try {
@@ -809,7 +858,7 @@
       }
       pullWarning = '';
       const history = cursor === null;
-      cursor = Math.max(priorCursor, Number(res.cursor) || 0);
+      cursor = Math.max(Number(cursor) || priorCursor, Number(res.cursor) || 0);
       applyMuted(res.muted);          // áp khóa trước khi xử lý tín hiệu video
       if (history) {
         chats.splice(0,chats.length); voiceAssemblies.clear(); videoAssemblies.clear(); processedMediaEventIds.clear(); loadingChatHistory = true;
@@ -828,13 +877,19 @@
     } catch (e) {
       if (/could not find|does not exist|schema cache/i.test(String(e?.message || ''))) {
         noServer = true;
-        toast('Thiếu RPC tải chat trên Supabase. Hãy kiểm tra SQL36 và chạy lại SQL40.', 'error');
+        toast('Thiếu RPC chat trên Supabase. Hãy kiểm tra và chạy lại SQL42 mới nhất.', 'error');
       } else {
         console.warn('[PeakZone chat pull]', e);
         if (pullWarning !== String(e?.message || e)) toast(String(e?.message || 'Không tải được tin nhắn.'), 'error');
         pullWarning = String(e?.message || e);
       }
-    } finally { pulling = false; }
+    } finally {
+      pulling = false;
+      if (pullAgain && me && !noServer) {
+        pullAgain = false;
+        Promise.resolve().then(() => pull());
+      }
+    }
   }
   const imMuted = () => !!me && muted.has(me.id);
   const preMuteTrackStates = new Map();
@@ -1214,7 +1269,7 @@
     if (Number(chatReadMarkers.get(key)||0) >= Number(latest.eventId)) return;
     chatReadMarkers.set(key, Number(latest.eventId));
     post('chat',{kind:'read',directTo:peer,readThroughEventId:Number(latest.eventId)})
-      .then(ok=>{if(ok)pull();else chatReadMarkers.delete(key);})
+      .then(ok=>{if(!ok)chatReadMarkers.delete(key);})
       .catch(()=>chatReadMarkers.delete(key));
   }
   function openChatThread(peerId) {
@@ -1434,7 +1489,7 @@
         const messages = { muted:'Bạn đang bị khóa chat.', gone:'Phiên sảnh đã hết hạn. Hãy vào lại phòng.', invalid_question:'Câu hỏi phải có từ 3 đến 180 ký tự.', invalid_options:'Cần từ 2 đến 8 phương án, mỗi phương án tối đa 80 ký tự.', duplicate_options:'Các phương án không được trùng nhau.' };
         toast(messages[result?.status] || `Chưa tạo được bình chọn (${result?.status || 'lỗi'}).`, 'error'); return false;
       }
-      await pull(); toast('Đã tạo bình chọn trong phòng chung.', 'success'); return true;
+      publishCommittedChatEvent(result); toast('Đã tạo bình chọn trong phòng chung.', 'success'); return true;
     } catch (error) { console.warn('[PEAKZONE poll create]', error); toast(error?.message || 'Chưa tạo được bình chọn.', 'error'); return false; }
     finally { pollBusy = false; }
   }
@@ -1463,7 +1518,7 @@
       if (result?.status !== 'ok') {
         const messages = { muted:'Bạn đang bị khóa chat.', gone:'Phiên sảnh đã hết hạn. Hãy vào lại phòng.', poll_not_found:'Không tìm thấy bình chọn.', poll_closed:'Bình chọn đã đóng.', invalid_vote:'Lựa chọn không hợp lệ.', single_choice_only:'Bình chọn này chỉ cho chọn một phương án.' };
         toast(messages[result?.status] || `Chưa gửi được bình chọn (${result?.status || 'lỗi'}).`, 'error');
-      } else { await pull(); toast('Đã ghi nhận bình chọn của bạn.', 'success'); }
+      } else { publishCommittedChatEvent(result); toast('Đã ghi nhận bình chọn của bạn.', 'success'); }
     } catch (error) { console.warn('[PEAKZONE poll vote]', error); toast(error?.message || 'Chưa gửi được bình chọn.', 'error'); }
     finally { pollBusy = false; }
   }
@@ -1475,7 +1530,7 @@
     try {
       const result = await rpc('pz_room_poll_close', { p_token: me.token, p_poll_id: String(pollId) });
       if (result?.status !== 'ok') toast(result?.status === 'not_poll_owner' ? 'Chỉ người tạo mới được đóng bình chọn.' : `Chưa đóng được bình chọn (${result?.status || 'lỗi'}).`, 'error');
-      else { await pull(); toast('Đã đóng bình chọn.', 'success'); }
+      else { publishCommittedChatEvent(result); toast('Đã đóng bình chọn.', 'success'); }
     } catch (error) { console.warn('[PEAKZONE poll close]', error); toast(error?.message || 'Chưa đóng được bình chọn.', 'error'); }
     finally { pollBusy = false; }
   }
@@ -1605,7 +1660,7 @@
     if (!confirm('Thu hồi tin nhắn này trong cuộc trò chuyện?')) return;
     try {
       const result = await rpc('pz_room_send', { p_token: me.token, p_event: 'chat', p_payload: { kind:'recall', targetMessageId:messageId } });
-      if (result?.status === 'ok') { await pull(); toast('Đã thu hồi tin nhắn.', 'success'); }
+      if (result?.status === 'ok') { publishCommittedChatEvent(result); toast('Đã thu hồi tin nhắn.', 'success'); }
       else toast(result?.status === 'recall_denied' ? 'Không thể thu hồi tin nhắn này.' : 'Chưa thu hồi được tin nhắn.', 'error');
     } catch (e) { toast('Không thu hồi được tin nhắn: ' + (e?.message || 'lỗi kết nối'), 'error'); }
   }
@@ -1614,7 +1669,7 @@
     if (!target || !me || imMuted()) return;
     try {
       const result = await post('chat', { kind:'reaction', targetMessageId:messageId, emoji });
-      if (result) await pull(); else toast('Chưa gửi được cảm xúc.', 'error');
+      if (!result) toast('Chưa gửi được cảm xúc.', 'error');
     } catch (e) { toast(e?.message || 'Chưa gửi được cảm xúc.', 'error'); }
   }
   function setChatReply(messageId) {
@@ -1633,7 +1688,7 @@
     if (!next.trim() || next.length > 500) return toast('Tin nhắn phải có từ 1 đến 500 ký tự.', 'warning');
     try {
       const result = await rpc('pz_room_message_action', { p_token: me.token, p_action: 'edit', p_message_id: messageId, p_value: next.trim() });
-      if (result?.status === 'ok') { await pull(); toast('Đã sửa tin nhắn.', 'success'); }
+      if (result?.status === 'ok') { publishCommittedChatEvent(result); toast('Đã sửa tin nhắn.', 'success'); }
       else toast(`Chưa sửa được tin nhắn (${result?.status || 'lỗi'}).`, 'error');
     } catch (e) { toast(e?.message || 'Không sửa được tin nhắn.', 'error'); }
   }
@@ -1641,7 +1696,7 @@
     const msg = chats.find(x => x.messageId === messageId); if (!msg || !me) return;
     try {
       const result = await rpc('pz_room_message_action', { p_token: me.token, p_action: 'pin', p_message_id: messageId, p_value: msg.pinned ? 'false' : 'true' });
-      if (result?.status === 'ok') { await pull(); toast(msg.pinned ? 'Đã bỏ ghim.' : 'Đã ghim tin nhắn.', 'success'); }
+      if (result?.status === 'ok') { publishCommittedChatEvent(result); toast(msg.pinned ? 'Đã bỏ ghim.' : 'Đã ghim tin nhắn.', 'success'); }
       else toast(`Chưa ghim được tin nhắn (${result?.status || 'lỗi'}).`, 'error');
     } catch (e) { toast(e?.message || 'Không ghim được tin nhắn.', 'error'); }
   }
@@ -1850,7 +1905,7 @@
       const done=await post('chat',chatEnvelope({kind:'voice_done',voiceId,total:parts.length,mime:voiceMime},voiceDraftRecipient,voiceDraftReply));
       if(!done)throw new Error('Không xác nhận được tin thoại hoàn chỉnh.');
       if (voiceDraftReply && replyDraft?.messageId===voiceDraftReply.messageId) { replyDraft=null; renderReplyPreview(); }
-      clearVoiceDraft();await pull();toast('Đã gửi tin thoại.','success');
+      clearVoiceDraft();toast('Đã gửi tin thoại.','success');
     }catch(e){
       console.warn('[PeakZone voice send]',e);
       toast(e?.message||'Không gửi được tin thoại. Kiểm tra mạng rồi thử lại.','error');
@@ -1999,7 +2054,7 @@
         const done = await post('chat', chatEnvelope({ kind:'video_done', videoId, total:parts.length, mime }, recipient, reply));
         if (!done) throw new Error('Máy chủ chưa xác nhận video hoàn chỉnh.');
         if (reply && replyDraft?.messageId === reply.messageId) { replyDraft = null; renderReplyPreview(); }
-        await pull(); toast('Đã gửi video.', 'success');
+        toast('Đã gửi video.', 'success');
       } finally { chatSending = false; if (pick) pick.disabled = imMuted(); if (more) more.disabled = false; }
     } finally { if (document.activeElement?.tagName !== 'VIDEO') URL.revokeObjectURL(previewUrl); const input = $('pzlVideoFile'); if (input) input.value = ''; }
   }
@@ -2026,7 +2081,7 @@
     if (imageBtn) imageBtn.disabled = true;
     try {
       const ok = await post('chat', chatEnvelope(payload, recipient, reply));
-      if (ok) { if (reply?.messageId && replyDraft?.messageId===reply.messageId) { replyDraft=null; renderReplyPreview(); } await pull(); }
+      if (ok) { if (reply?.messageId && replyDraft?.messageId===reply.messageId) { replyDraft=null; renderReplyPreview(); } }
       return ok;
     } finally {
       chatSending = false;
@@ -4776,14 +4831,14 @@
       } else if (me) drop(false);
     } catch (e) { fail(e); } finally { running = false; }
   }, 1500);
-  // Chat fallback sync is intentionally slower: RTC invites use Realtime above,
-  // while chat/media history remains durable in pz_room_events.
-  setInterval(() => { if (me && sbClient) pull(); }, 3500);
-  // Mở lại màn hình / có mạng lại: cập nhật ngay, không đợi vòng lặp.
+  // No timed chat reload: live messages arrive over Supabase Broadcast.
+  // One incremental sync runs only when the app becomes visible or network returns.
+  // Mở lại màn hình / có mạng lại: cập nhật một lần, không đợi vòng lặp.
   const wake = () => {
     if (document.hidden) return;
     syncChatFabVisibility();
     if (!me || !sbClient) return;
+    pull();
     if (session?.role === 'guest') guestTick().catch(fail);
     else if (session?.role === 'admin' && me.isOwnerLounge) ownerLoungeTick().catch(fail);
   };
