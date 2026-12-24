@@ -9,6 +9,19 @@
   const courtCode=()=>typeof courtKey==='function'?courtKey():'PZ-HN01';
   const phone=()=>typeof session!=='undefined'&&session?String(session.phone||''):'';
   const ownerToken=()=>sessionStorage.getItem('pz_push_owner_session')||'';
+  const PUSH_PERMISSION_PROMPT_KEY='pz_push_permission_prompted_v1';
+  let permissionRequestInFlight=null;
+  async function requestNotificationPermissionOnce(){
+    if(Notification.permission==='granted')return 'granted';
+    if(Notification.permission==='denied')throw new Error('Quyền thông báo đã bị chặn. Hãy bật lại trong cài đặt trang của trình duyệt.');
+    let alreadyAsked=false;
+    try{alreadyAsked=localStorage.getItem(PUSH_PERMISSION_PROMPT_KEY)==='1';}catch(e){}
+    if(alreadyAsked)throw new Error('PEAKZONE đã hỏi quyền thông báo một lần. Để bật, hãy cho phép thông báo trong cài đặt trình duyệt.');
+    if(permissionRequestInFlight)return permissionRequestInFlight;
+    try{localStorage.setItem(PUSH_PERMISSION_PROMPT_KEY,'1');}catch(e){}
+    permissionRequestInFlight=Notification.requestPermission();
+    try{return await permissionRequestInFlight;}finally{permissionRequestInFlight=null;}
+  }
   async function api(payload,auth=ownerToken()){
     const response=await fetch(SUPABASE_URL+'/functions/v1/'+PZ_PUSH_FUNCTION,{method:'POST',headers:{'Content-Type':'application/json','apikey':SUPABASE_KEY,'Authorization':'Bearer '+(auth||SUPABASE_KEY)},body:JSON.stringify({...payload,court_code:courtCode()})});
     const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||result.message||('HTTP '+response.status));return result;
@@ -20,7 +33,7 @@
     if(!('serviceWorker'in navigator)||!('PushManager'in window)||!('Notification'in window))throw new Error('Thiết bị/trình duyệt chưa hỗ trợ thông báo đẩy.');
     if(!window.isSecureContext)throw new Error('Thông báo đẩy cần website HTTPS.');
     if(typeof sbClient==='undefined'||!sbClient)throw new Error('App chưa kết nối Supabase.');
-    const permission=await Notification.requestPermission();
+    const permission=await requestNotificationPermissionOnce();
     if(permission!=='granted')throw new Error('Bạn chưa cấp quyền thông báo cho website.');
     const registration=await navigator.serviceWorker.register('/service-worker.js',{scope:'/'});
     await navigator.serviceWorker.ready;

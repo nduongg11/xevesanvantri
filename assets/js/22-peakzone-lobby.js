@@ -95,6 +95,15 @@
     if (error) throw error;
     return data;
   };
+  const rpcWithTimeout = async (fn, args, timeoutMs = 15000) => {
+    let timer;
+    try {
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Máy chủ phản hồi quá lâu. Kiểm tra mạng rồi thử gửi lại.')), timeoutMs);
+      });
+      return await Promise.race([rpc(fn, args), timeout]);
+    } finally { if (timer) clearTimeout(timer); }
+  };
   let warned = false, problem = '';
   const reason = e => /pz_lobby|could not find|does not exist|schema cache/i.test(String(e?.message || ''))
     ? 'Máy chủ chưa có đủ RPC cho sảnh và điểm danh theo giờ. Cần SQL26 và database/27_peakzone_multi_time_checkin.sql.'
@@ -713,14 +722,32 @@
     if (channel) sbClient.removeChannel(channel);
     channel = sbClient.channel(`pz-room:${me.court}:${me.room}`, { config: { broadcast: { self: false } } })
       .on('broadcast', { event: 'g' }, ({ payload }) => onGame(payload))
+      .on('broadcast', { event: 'rtc' }, ({ payload }) => {
+        if (shouldProcessRtc(payload || {})) onRtc(payload || {}).catch(e => console.warn('[PeakZone realtime call]', e));
+      })
       .subscribe(status => { if (status === 'SUBSCRIBED' && game) send('g', { type: 'sync', to: game.foe, gid: game.gid, kind: game.kind, moves: game.moves, foeWhite: !game.white }); });
   }
   const myName = () => me?.isOwnerLounge ? 'Chủ sân' : ((cache[me.room] || []).find(e => e.id === me.id)?.name || session.name || 'Khách');
   const send = (event, payload) => channel && channel.send({ type: 'broadcast', event, payload: Object.assign({ from: me.id, name: myName() }, payload) });
   async function post(event, payload) {
-    const res = await rpc('pz_room_send', { p_token: me.token, p_event: event, p_payload: payload });
+    const outgoing = event === 'rtc'
+      ? Object.assign({}, payload, {
+          from: me?.id || '', name: myName(), sentAt: new Date().toISOString(),
+          clientEventId: payload?.clientEventId || (window.crypto?.randomUUID?.() || `rtc_${Date.now()}_${Math.random().toString(36).slice(2,9)}`)
+        })
+      : payload;
+    const mediaPost = event === 'chat' && /^(voice_chunk|voice_done|video_chunk|video_done)$/.test(String(payload?.kind || ''));
+    const res = await rpcWithTimeout('pz_room_send', { p_token: me.token, p_event: event, p_payload: outgoing }, mediaPost ? 30000 : 15000);
     const status = String(res?.status || 'unknown');
-    if (status === 'ok') return true;
+    if (status === 'ok') {
+      // RTC is also broadcast instantly to connected members; the DB pull remains
+      // the durable fallback for sleeping/background tabs and missed broadcasts.
+      if (event === 'rtc' && channel) {
+        try { await channel.send({ type: 'broadcast', event: 'rtc', payload: outgoing }); }
+        catch (broadcastError) { console.warn('[PeakZone RTC broadcast]', broadcastError); }
+      }
+      return true;
+    }
     const messages = {
       muted: 'Bạn đang bị chủ sân khóa chat nên chưa thể gửi tin nhắn.',
       gone: 'Phiên tham gia sảnh đã hết hạn hoặc không còn hợp lệ. Hãy tải lại sảnh để kết nối lại.',
@@ -747,7 +774,9 @@
   function shouldProcessRtc(payload) {
     const sentAt = Date.parse(payload?.sentAt || '');
     if (!Number.isFinite(sentAt) || Date.now() - sentAt > RTC_SIGNAL_TTL_MS) return false;
-    const key = [payload.from || '', payload.type || '', payload.to || '', payload.sentAt || ''].join('|');
+    const key = payload?.clientEventId
+      ? `client:${payload.clientEventId}`
+      : [payload.from || '', payload.type || '', payload.to || '', payload.sentAt || ''].join('|');
     if (rtcSeen.has(key)) return false;
     rtcSeen.set(key, Date.now());
     if (rtcSeen.size > 1200) {
@@ -765,7 +794,9 @@
       // Always send a real integer. Re-read a small overlap window to avoid
       // missing sequence IDs that commit out of order under concurrent sends.
       const priorCursor = cursor === null ? 0 : Math.max(0, Number(cursor) || 0);
-      const afterCursor = cursor === null ? 0 : Math.max(0, priorCursor - 250);
+      // A short overlap still catches most concurrent commits without repeatedly
+      // downloading hundreds of old media payloads on every poll.
+      const afterCursor = cursor === null ? 0 : Math.max(0, priorCursor - 12);
       const res = await rpc('pz_room_pull', { p_token: mine, p_after: afterCursor });
       if (!me || me.token !== mine) return;
       if (res?.status !== 'ok') {
@@ -781,7 +812,7 @@
       cursor = Math.max(priorCursor, Number(res.cursor) || 0);
       applyMuted(res.muted);          // áp khóa trước khi xử lý tín hiệu video
       if (history) {
-        chats.splice(0,chats.length); voiceAssemblies.clear(); videoAssemblies.clear(); loadingChatHistory = true;
+        chats.splice(0,chats.length); voiceAssemblies.clear(); videoAssemblies.clear(); processedMediaEventIds.clear(); loadingChatHistory = true;
         for(const url of voiceObjectUrls){URL.revokeObjectURL(url);} voiceObjectUrls.clear();
         for(const url of videoObjectUrls){URL.revokeObjectURL(url);} videoObjectUrls.clear();
       }
@@ -882,8 +913,44 @@
 
   /* ---------- Chat ---------- */
   const chats = [];
+  const processedMediaEventIds = new Set();
   let loadingChatHistory = false;
   let activeChatPeer = 'group';
+  const phoneNotificationSeen = new Set();
+  function notifyPhone(title, body, tag, url = '/') {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    const options = {
+      body: String(body || '').slice(0, 180),
+      icon: '/assets/icons/peakzone-v3-transparent-192.png',
+      badge: '/assets/icons/peakzone-v3-transparent-192.png',
+      tag: String(tag || `pz-${Date.now()}`),
+      renotify: false,
+      vibrate: [180, 90, 180],
+      data: { url }
+    };
+    const show = registration => {
+      if (registration?.showNotification) return registration.showNotification(String(title || 'PEAKZONE'), options);
+      const notification = new Notification(String(title || 'PEAKZONE'), options);
+      notification.onclick = () => { try { window.focus(); } catch (_) {} notification.close(); };
+    };
+    try {
+      if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistration().then(show).catch(() => show(null));
+      else show(null);
+    } catch (error) { console.warn('[PeakZone notification]', error); }
+  }
+  function notifyIncomingChat(message) {
+    if (!message || String(message.from) === String(me?.id)) return;
+    const isVisibleThread = tab === 'chat' && !$('pzlPane-chat')?.hidden && chatMessageInActiveThread(message) && !document.hidden;
+    if (isVisibleThread) return;
+    const id = String(message.eventId || message.messageId || `${message.from}-${message.sentAt || ''}`);
+    if (phoneNotificationSeen.has(id)) return;
+    phoneNotificationSeen.add(id);
+    if (phoneNotificationSeen.size > 300) phoneNotificationSeen.delete(phoneNotificationSeen.values().next().value);
+    const body = message.kind === 'voice' || message.kind === 'voice_done' || message.voice || message.audio || message.audioUrl
+      ? 'Đã gửi tin nhắn thoại'
+      : message.imageData ? 'Đã gửi hình ảnh' : String(message.text || 'Bạn có tin nhắn mới');
+    notifyPhone(`Tin nhắn từ ${message.name || 'Thành viên'}`, body, `pz-chat-${message.from}`);
+  }
   let chatHeadsTray = null;
   let chatFabElement = null;
   let chatSearch = '';
@@ -954,7 +1021,9 @@
       chats.push({ messageId: a.messageId || '', eventId: Number(a.eventId) || 0, sentAt: a.sentAt || Date.now(), name: a.name || 'Khách', text: '', videoUrl: url, videoMime: a.mime, from: a.from, directTo: a.directTo || null, replyTo: a.replyTo || null, kind: 'video', recalled: false, reactions: [] });
       videoAssemblies.delete(a.key);
       if (chats.length > 500) { const old = chats.shift(); if (old.audioUrl) { URL.revokeObjectURL(old.audioUrl); voiceObjectUrls.delete(old.audioUrl); } if (old.videoUrl) { URL.revokeObjectURL(old.videoUrl); videoObjectUrls.delete(old.videoUrl); } }
-      appendChatMessage(chats[chats.length - 1]); if (tab !== 'chat') $('pzlTab-chat')?.classList.add('new');
+      appendChatMessage(chats[chats.length - 1]);
+      if (!loadingChatHistory) notifyIncomingChat(Object.assign({}, chats[chats.length - 1], { kind: 'video' }));
+      if (tab !== 'chat') $('pzlTab-chat')?.classList.add('new');
     } catch (error) { console.warn('[PeakZone video assembly]', error); toast(error?.message || 'Không ghép được video trong chat.', 'error'); }
   }
   function addCompletedVoice(a) {
@@ -969,7 +1038,9 @@
       chats.push({messageId:a.messageId || '',eventId:Number(a.eventId)||0,sentAt:a.sentAt || Date.now(),name:a.name,text:'',audioUrl:url,from:a.from,directTo:a.directTo||null,replyTo:a.replyTo||null,voice:true,recalled:false,reactions:[]});
       voiceAssemblies.delete(a.key);
       if(chats.length>200) { const old=chats.shift(); if(old.audioUrl){URL.revokeObjectURL(old.audioUrl);voiceObjectUrls.delete(old.audioUrl);} }
-      appendChatMessage(chats[chats.length-1]); if(tab!=='chat')$('pzlTab-chat')?.classList.add('new');
+      appendChatMessage(chats[chats.length-1]);
+      if (!loadingChatHistory) notifyIncomingChat(Object.assign({}, chats[chats.length - 1], { kind: 'voice' }));
+      if(tab!=='chat')$('pzlTab-chat')?.classList.add('new');
     } catch(e) { console.warn('[PeakZone voice assembly]',e); }
   }
   const recalledChatIds = new Set();
@@ -1165,6 +1236,17 @@
     if (!m || !me) return;
     // Private messages (including media, read receipts and edits) are only visible to sender and recipient.
     if (m.directTo && String(m.directTo) !== String(me.id) && String(m.from) !== String(me.id)) return;
+    // Media chunk handlers run before the normal message de-duplication path.
+    // Remember their event IDs so the pull overlap cannot repeatedly rebuild audio/video blobs.
+    if (/^(voice_chunk|voice_done|video_chunk|video_done)$/.test(String(m.kind || '')) && Number(m.eventId) > 0) {
+      const mediaEventId = Number(m.eventId);
+      if (processedMediaEventIds.has(mediaEventId)) return;
+      processedMediaEventIds.add(mediaEventId);
+      if (processedMediaEventIds.size > 4000) {
+        const oldest = processedMediaEventIds.values().next().value;
+        processedMediaEventIds.delete(oldest);
+      }
+    }
     if (m.kind === 'poll_vote') { applyPollVoteEvent(m); return; }
     if (m.kind === 'poll_close') { applyPollCloseEvent(m); return; }
     if (m.kind === 'edit') {
@@ -1243,6 +1325,7 @@
       replyTo:m.replyTo||null, recalled:recalledChatIds.has(messageId), reactions:[], kind:poll ? 'poll_create' : (m.kind||'text'), poll });
     if (chats.length > 500) { const old=chats.shift(); if(old.audioUrl){URL.revokeObjectURL(old.audioUrl);voiceObjectUrls.delete(old.audioUrl);} if(old.videoUrl){URL.revokeObjectURL(old.videoUrl);videoObjectUrls.delete(old.videoUrl);} }
     if(!loadingChatHistory)appendChatMessage(chats[chats.length-1]);
+    if (!loadingChatHistory) notifyIncomingChat(chats[chats.length - 1]);
     if (tab !== 'chat') $('pzlTab-chat')?.classList.add('new');
     else markCurrentThreadRead();
   }
@@ -1408,7 +1491,7 @@
       : (stickerImage ? `<div class="pzl-chat-sticker-image"><img src="${h(stickerImage.file)}" alt="${h(stickerImage.label)}" title="${h(stickerImage.label)}" loading="lazy" decoding="async"></div>`
       : stickerEmoji ? `<div class="pzl-chat-sticker" aria-label="Nhãn dán">${h(stickerEmoji)}</div>`
       : m.imageData ? `<img class="pzl-chat-image" src="${h(m.imageData)}" alt="Ảnh được gửi trong chat" loading="lazy">`
-      : m.audioUrl ? `<audio controls preload="metadata" src="${m.audioUrl}"></audio>`
+      : m.audioUrl ? `<audio controls preload="none" src="${m.audioUrl}"></audio>`
       : m.audio ? `<audio controls preload="none" src="${h(m.audio)}"></audio>`
       : m.videoUrl ? `<video class="pzl-chat-video" controls playsinline preload="metadata" src="${h(m.videoUrl)}"></video>`
       : `<div class="pzl-chat-text">${h(m.text)}</div>`);
@@ -2615,6 +2698,7 @@
   let liveKitRoom = null;
   let liveKitMode = 'group';
   let directCallPeerId = '';
+  let directCallPeerName = '';
   let liveKitSdkPromise = null;
   const liveKitRemoteStreams = new Map();
   // Keep screen-share video/audio separate from each participant's camera/microphone stream.
@@ -2770,10 +2854,16 @@
     const id = String(participant?.identity || '');
     return participant?.name || member(id)?.name || (id === me?.id ? myName() : 'Thành viên');
   }
+  function isAllowedLiveKitParticipant(participant) {
+    const id = String(participant?.identity || '');
+    // Private sessions render only the invited peer plus the local caller.
+    // The token service must also set maxParticipants=2 to enforce this server-side.
+    return liveKitMode !== 'direct' || !directCallPeerId || id === directCallPeerId;
+  }
 
   function ensureLiveKitParticipantTile(participant, status = 'Đang kết nối…') {
     const id = String(participant?.identity || '').replace(/[^\w-]/g, '');
-    if (!id || id === me?.id) return;
+    if (!id || id === me?.id || !isAllowedLiveKitParticipant(participant)) return;
     const name = liveKitMemberName(participant);
     let remote = liveKitRemoteStreams.get(id);
     if (!remote) { remote = new MediaStream(); liveKitRemoteStreams.set(id, remote); }
@@ -2789,7 +2879,7 @@
 
   function attachLiveKitRemoteTrack(track, participant, publication = null) {
     const id = String(participant?.identity || '').replace(/[^\w-]/g, '');
-    if (!id || id === me?.id || !track?.mediaStreamTrack) return;
+    if (!id || id === me?.id || !isAllowedLiveKitParticipant(participant) || !track?.mediaStreamTrack) return;
     const LK = window.LivekitClient;
     const source = publication?.source || track.source || '';
     const isScreenTrack = source === LK.Track.Source.ScreenShare || source === 'screen_share';
@@ -2849,11 +2939,35 @@
     }
   }
 
+  function requestHighRemoteVideoQuality(participant) {
+    const LK = window.LivekitClient;
+    const high = LK?.VideoQuality?.HIGH;
+    for (const publication of participant?.trackPublications?.values?.() || []) {
+      if (publication?.kind !== 'video' && publication?.source !== LK?.Track?.Source?.Camera) continue;
+      try { publication.setSubscribed?.(true); } catch (_) {}
+      try { if (high !== undefined) publication.setVideoQuality?.(high); } catch (_) {}
+    }
+  }
+
   function bindLiveKitEvents(room) {
     const LK = window.LivekitClient;
     const E = LK.RoomEvent;
+    if (E.TrackPublished) room.on(E.TrackPublished, (publication, participant) => {
+      if (liveKitMode === 'direct' && !isAllowedLiveKitParticipant(participant)) {
+        try { publication?.setSubscribed?.(false); } catch (_) {}
+      }
+    });
     room.on(E.ParticipantConnected, participant => {
+      if (!isAllowedLiveKitParticipant(participant)) {
+        console.warn('[PeakZone private call] Ignored non-invited participant', participant?.identity);
+        toast('Cuộc gọi riêng chỉ hiển thị người được mời.', 'warning');
+        for (const publication of participant?.trackPublications?.values?.() || []) {
+          try { publication.setSubscribed?.(false); } catch (_) {}
+        }
+        return;
+      }
       ensureLiveKitParticipantTile(participant, 'Đã vào phòng · đang chờ media');
+      requestHighRemoteVideoQuality(participant);
       updateMeetHeader();
     });
     room.on(E.ParticipantDisconnected, participant => closePeer(String(participant.identity || '')));
@@ -2895,7 +3009,8 @@
     room.on(E.Disconnected, () => {
       if (liveKitRoom !== room) return;
       liveKitRoom = null; stream = null; screenStream = null; screenTrack = null;
-      peers.clear(); mediaStates.clear(); liveKitRemoteStreams.clear(); liveKitRemoteScreenStreams.clear(); directCallPeerId = ''; liveKitMode = 'group';
+      peers.clear(); mediaStates.clear(); liveKitRemoteStreams.clear(); liveKitRemoteScreenStreams.clear(); directCallPeerId = ''; directCallPeerName = ''; liveKitMode = 'group';
+      $('pzl')?.classList.remove('pzl-direct-call-mode');
       document.querySelectorAll('#pzlVideos figure').forEach(el => el.remove());
       renderCall(); updateMeetHeader();
       if (tab === 'call') show('list');
@@ -2919,35 +3034,68 @@
     const target = mode === 'direct' ? String(targetId || acceptFrom || '') : '';
     if (mode === 'direct' && !target) return toast('Không xác định được người nhận cuộc gọi.', 'error');
     connectingCall = true; liveKitMode = mode; directCallPeerId = target;
+    directCallPeerName = mode === 'direct' ? (member(target)?.name || chatPeerName(target) || 'Cuộc gọi riêng') : '';
     renderCall(); updateMeetHeader(); ensureLiveKitStyles();
     let room = null;
     try {
       const LK = await loadLiveKitClient();
       const access = await requestLiveKitAccess(target);
+      const cameraResolution = LK.VideoPresets?.h1080?.resolution || LK.VideoPresets?.h720?.resolution || { width: 1280, height: 720, frameRate: 30 };
       const roomOptions = {
         adaptiveStream: true,
         dynacast: true,
         disconnectOnPageLeave: true,
         audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        videoCaptureDefaults: { resolution: LK.VideoPresets?.h720?.resolution }
+        videoCaptureDefaults: { resolution: cameraResolution, facingMode: 'user' },
+        videoPublishDefaults: {
+          simulcast: true,
+          videoEncoding: { maxBitrate: 2800000, maxFramerate: 30 }
+        }
       };
       room = new LK.Room(roomOptions);
       liveKitRoom = room;
       bindLiveKitEvents(room);
       room.prepareConnection?.(access.url, access.token);
       await room.connect(access.url, access.token);
+      if (mode === 'direct' && target) {
+        // Even if another token is accidentally issued for this room, only the
+        // invited peer can subscribe to this device's microphone/camera tracks.
+        try {
+          room.localParticipant.setTrackSubscriptionPermissions(false, [
+            { participantIdentity: target, allowAll: true }
+          ]);
+        } catch (permissionError) { console.warn('[PeakZone direct call track permissions]', permissionError); }
+      }
       try { await room.localParticipant.setName?.(myName()); } catch (_) {}
-      await room.localParticipant.setMicrophoneEnabled(true);
-      if (video) {
-        try { await room.localParticipant.setCameraEnabled(true); }
-        catch (cameraError) {
-          console.warn('[PeakZone LiveKit camera]', cameraError);
-          toast('Chưa bật được camera; bạn vẫn có thể tiếp tục gọi thoại.', 'warning');
+      if (video && typeof room.localParticipant.enableCameraAndMicrophone === 'function') {
+        // LiveKit 2.26.3 combines camera + microphone capture so the browser can
+        // present one permission dialog for a video call.
+        await room.localParticipant.enableCameraAndMicrophone();
+      } else {
+        await room.localParticipant.setMicrophoneEnabled(true);
+        if (video) {
+          try {
+            await room.localParticipant.setCameraEnabled(true, { resolution: cameraResolution, facingMode: 'user' }, {
+              simulcast: true,
+              videoEncoding: { maxBitrate: 2800000, maxFramerate: 30 }
+            });
+          }
+          catch (cameraError) {
+            console.warn('[PeakZone LiveKit camera]', cameraError);
+            toast('Chưa bật được camera; bạn vẫn có thể tiếp tục gọi thoại.', 'warning');
+          }
         }
       }
       syncLiveKitLocalMirror();
       for (const participant of room.remoteParticipants.values()) {
+        if (!isAllowedLiveKitParticipant(participant)) {
+          for (const publication of participant?.trackPublications?.values?.() || []) {
+            try { publication.setSubscribed?.(false); } catch (_) {}
+          }
+          continue;
+        }
         ensureLiveKitParticipantTile(participant, 'Đã vào phòng · đang chờ media');
+        requestHighRemoteVideoQuality(participant);
         for (const publication of participant.trackPublications.values()) {
           if (publication.track) attachLiveKitRemoteTrack(publication.track, participant, publication);
         }
@@ -2978,7 +3126,7 @@
       }
       stream?.getTracks?.().forEach(track => { try { track.stop(); } catch (_) {} });
       stream = null; screenStream = null; screenTrack = null;
-      peers.clear(); mediaStates.clear(); liveKitRemoteStreams.clear(); liveKitRemoteScreenStreams.clear(); directCallPeerId = ''; liveKitMode = 'group';
+      peers.clear(); mediaStates.clear(); liveKitRemoteStreams.clear(); liveKitRemoteScreenStreams.clear(); directCallPeerId = ''; directCallPeerName = ''; liveKitMode = 'group';
       const message = String(error?.message || 'Không kết nối được LiveKit.');
       toast(message, 'error');
       renderCall(); updateMeetHeader();
@@ -3020,6 +3168,7 @@
       return;
     }
     if (message.type === 'call-invite') {
+      notifyPhone(`${message.name || member(id)?.name || 'Thành viên'} đang gọi bạn`, message.video === false ? 'Cuộc gọi thoại đến' : 'Cuộc gọi video đến', `pz-call-${id}`);
       if (liveKitRoom || connectingCall || incomingCallPrompts.has(id)) {
         await signal({ type: 'call-reject', to: id });
         return;
@@ -3028,7 +3177,7 @@
       try {
         const wantsVideo = message.video !== false;
         const accepted = await promptIncomingCall(message.name || member(id)?.name || 'Thành viên', wantsVideo, false, id);
-        if (accepted) { show('call'); await callUp(wantsVideo, '', id, 'direct'); }
+        if (accepted) { directCallPeerName = String(message.name || member(id)?.name || 'Thành viên'); show('call'); await callUp(wantsVideo, '', id, 'direct'); }
         else await signal({ type: 'call-reject', to: id });
       } finally { incomingCallPrompts.delete(id); }
       return;
@@ -3126,7 +3275,8 @@
     stream?.getTracks?.().forEach(track => { try { track.stop(); } catch (_) {} });
     screenStream?.getTracks?.().forEach(track => { try { track.stop(); } catch (_) {} });
     stream = null; screenStream = null; screenTrack = null;
-    peers.clear(); mediaStates.clear(); liveKitRemoteStreams.clear(); liveKitRemoteScreenStreams.clear(); directCallPeerId = ''; liveKitMode = 'group';
+    peers.clear(); mediaStates.clear(); liveKitRemoteStreams.clear(); liveKitRemoteScreenStreams.clear(); directCallPeerId = ''; directCallPeerName = ''; liveKitMode = 'group';
+    $('pzl')?.classList.remove('pzl-direct-call-mode');
     document.querySelectorAll('#pzlVideos figure').forEach(el => el.remove());
     $('pzlVid-me')?.remove();
     renderCall(); updateMeetHeader();
@@ -3157,6 +3307,15 @@
   function updateMeetHeader() {
     const count = $('pzlMeetCount');
     const videoGrid = $('pzlVideos');
+    const direct = liveKitMode === 'direct' && !!directCallPeerId;
+    const peerName = direct ? (directCallPeerName || member(directCallPeerId)?.name || liveKitRoom?.remoteParticipants?.get(directCallPeerId)?.name || peers.get(directCallPeerId)?.name || chatPeerName(directCallPeerId) || 'Cuộc gọi riêng') : '';
+    const callTitle = $('pzlCallTitle');
+    if (callTitle) callTitle.textContent = direct ? peerName : '📹 Trà đá Vân Trì · Phòng gọi chung';
+    const root = $('pzl');
+    root?.classList.toggle('pzl-direct-call-mode', direct);
+    if (count) count.hidden = direct;
+    const lobbyButton = document.querySelector('#pzlPane-call [data-call-lobby]');
+    if (lobbyButton) { lobbyButton.textContent = direct ? '⌄ Thu nhỏ' : '⌄ Sảnh chờ'; lobbyButton.setAttribute('aria-label', direct ? 'Thu nhỏ cuộc gọi riêng' : 'Về sảnh chờ'); }
     const tileCount = videoGrid?.querySelectorAll('figure:not(.pzl-meet-screen-tile)').length || 0;
     if (count) count.textContent = `${tileCount} người trong cuộc gọi`;
     if (videoGrid) {
@@ -3810,6 +3969,38 @@
  #pzl.chat-mobile-mode #pzlForm .pzl-chat-send svg{width:19px;height:19px}
  #pzl.chat-mobile-mode .pzl-composer-more-menu{left:5px;bottom:calc(100% + 7px);width:min(230px,82vw)}
 }
+/* Final stability layer: keep the chat identity and composer fixed while only messages scroll. */
+#pzl #pzlPane-chat{min-height:0;overflow:hidden;}
+#pzl #pzlPane-chat .pzl-messenger{height:100%;min-height:0;overflow:hidden;}
+#pzl #pzlPane-chat .pzl-chat-main{display:flex;flex-direction:column;min-height:0;height:100%;overflow:hidden;}
+#pzl #pzlPane-chat .pzl-chat-header{position:relative;z-index:6;flex:0 0 auto;min-height:62px;overflow:hidden;background:#fff;}
+#pzl #pzlPane-chat .pzl-message-search{position:relative;z-index:5;flex:0 0 auto;background:#fff;}
+#pzl #pzlPane-chat #pzlLog{flex:1 1 auto;min-height:0;height:auto;max-height:none;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-anchor:none;-webkit-overflow-scrolling:touch;}
+#pzl #pzlPane-chat #pzlReplyPreview,#pzl #pzlPane-chat #pzlVoicePreview{flex:0 0 auto;max-height:22dvh;overflow:auto;}
+#pzl #pzlPane-chat #pzlForm{position:relative;z-index:7;flex:0 0 auto;display:flex;align-items:center;flex-wrap:nowrap;overflow:visible;background:#fff;}
+#pzl #pzlPane-chat #pzlForm .pzl-chat-send{display:grid!important;place-items:center!important;align-content:center!important;justify-content:center!important;box-sizing:border-box!important;padding:0!important;line-height:0!important;flex:0 0 46px!important;}
+#pzl #pzlPane-chat #pzlForm .pzl-chat-send svg{display:block!important;width:21px!important;height:21px!important;margin:0!important;transform:none!important;flex:none!important;}
+#pzl #pzlPane-chat #pzlForm .pzl-chat-send svg path{vector-effect:non-scaling-stroke;}
+@media(max-width:700px){
+ #pzl.chat-mobile-mode #pzlPane-chat{height:100%!important;max-height:100%!important;min-height:0!important;}
+ #pzl.chat-mobile-mode #pzlPane-chat .pzl-chat-main{height:100%!important;min-height:0!important;}
+ #pzl.chat-mobile-mode #pzlPane-chat .pzl-chat-header{position:sticky;top:0;min-height:62px;}
+ #pzl.chat-mobile-mode #pzlPane-chat #pzlLog{min-height:0;height:auto;flex:1 1 auto;}
+ #pzl.chat-mobile-mode #pzlPane-chat #pzlForm .pzl-chat-send{flex-basis:40px!important;width:40px!important;min-width:40px!important;height:46px!important;min-height:46px!important;}
+}
+/* One-to-one call uses a phone-call shell; the shared-room design remains unchanged. */
+#pzl.pzl-direct-call-mode #pzlPane-call{background:#07111f!important;color:#fff!important;}
+#pzl.pzl-direct-call-mode .pzl-meet-head{background:linear-gradient(110deg,#0d243a,#112d47)!important;border-bottom:1px solid #29445f!important;}
+#pzl.pzl-direct-call-mode .pzl-meet-head>div{min-width:0;}
+#pzl.pzl-direct-call-mode #pzlCallTitle{display:block;color:#fff;font-size:16px;font-weight:900;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:min(62vw,520px);}
+#pzl.pzl-direct-call-mode #pzlMeetCount{display:none!important;}
+#pzl.pzl-direct-call-mode .pzl-meet-stage{background:radial-gradient(circle at 50% 30%,#183b57 0%,#0a1827 52%,#050b13 100%);}
+#pzl.pzl-direct-call-mode #pzlVideos{max-width:1100px;margin:auto;}
+#pzl.pzl-direct-call-mode .pzl-meet-tile{border:1px solid #28445e;box-shadow:0 12px 38px #0006;}
+#pzl.pzl-direct-call-mode .pzl-meet-minimize{background:#24425d!important;border:1px solid #54728e!important;color:#fff!important;}
+#pzl.pzl-direct-call-mode #pzlCallBar{background:linear-gradient(180deg,#0b1b2d,#081321)!important;border-top:1px solid #22384d!important;}
+#pzl.pzl-direct-call-mode .pzl-meet-end{background:#d6384b!important;}
+#pzl.pzl-direct-call-mode .pzl-meet-empty{background:transparent!important;color:#dbeafe!important;}
 `;
     document.head.appendChild(css);
     const el = document.createElement('div'); el.id = 'pzl';
@@ -3854,7 +4045,7 @@
   </div>
   <button id="pzlSend" class="pzl-chat-send" type="submit" aria-label="Gửi tin nhắn" title="Gửi tin nhắn"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m21 3-7.2 18-3.8-7-7-3.8L21 3Z"/><path d="M10 14 21 3"/></svg></button>
 </form></div></div></section>
-<section id="pzlPane-call" hidden><div class="pzl-meet-head"><div><b>📹 Trà đá Vân Trì · Phòng họp</b><small id="pzlMeetStatus">Chưa tham gia cuộc gọi</small></div><span class="pzl-meet-count" id="pzlMeetCount">0 người trong cuộc gọi</span><button type="button" class="pzl-meet-minimize" data-call-lobby="1" aria-label="Về sảnh chờ" title="Về sảnh chờ">⌄ Sảnh chờ</button></div><div class="pzl-meet-stage"><div id="pzlMeetEmpty" class="pzl-meet-empty"><span class="symbol">🎥</span><b>Cuộc gọi video và micro</b><small>Tham gia bằng micro hoặc camera. Thành viên và chủ sân cùng sử dụng một giao diện.</small></div><div id="pzlVideos"></div></div><div id="pzlMeetPrejoin" class="pzl-meet-prejoin"><b>Sẵn sàng tham gia?</b><p>Chọn cách vào phòng họp. Bạn có thể bật hoặc tắt micro và camera trong cuộc gọi.</p><div class="pzl-meet-join-actions"><button type="button" class="pzl-meet-join secondary" data-call="mic">🎙 Tham gia bằng mic</button><button type="button" class="pzl-meet-join" data-call="video">📹 Tham gia bằng video</button></div></div><div id="pzlCallBar"></div></section></main>`;
+<section id="pzlPane-call" hidden><div class="pzl-meet-head"><div><b id="pzlCallTitle">📹 Trà đá Vân Trì · Phòng gọi chung</b><small id="pzlMeetStatus">Chưa tham gia cuộc gọi</small></div><span class="pzl-meet-count" id="pzlMeetCount">0 người trong cuộc gọi</span><button type="button" class="pzl-meet-minimize" data-call-lobby="1" aria-label="Về sảnh chờ" title="Về sảnh chờ">⌄ Sảnh chờ</button></div><div class="pzl-meet-stage"><div id="pzlMeetEmpty" class="pzl-meet-empty"><span class="symbol">🎥</span><b>Cuộc gọi video và micro</b><small>Tham gia bằng micro hoặc camera. Thành viên và chủ sân cùng sử dụng một giao diện.</small></div><div id="pzlVideos"></div></div><div id="pzlMeetPrejoin" class="pzl-meet-prejoin"><b>Sẵn sàng tham gia?</b><p>Chọn cách vào phòng họp. Bạn có thể bật hoặc tắt micro và camera trong cuộc gọi.</p><div class="pzl-meet-join-actions"><button type="button" class="pzl-meet-join secondary" data-call="mic">🎙 Tham gia bằng mic</button><button type="button" class="pzl-meet-join" data-call="video">📹 Tham gia bằng video</button></div></div><div id="pzlCallBar"></div></section></main>`;
     document.body.appendChild(el);
     const floatingClose = document.createElement('button');
     floatingClose.id = 'pzlChatFloatingClose';
@@ -4585,7 +4776,9 @@
       } else if (me) drop(false);
     } catch (e) { fail(e); } finally { running = false; }
   }, 1500);
-  setInterval(() => { if (!document.hidden && me && sbClient) pull(); }, 1000);
+  // Chat fallback sync is intentionally slower: RTC invites use Realtime above,
+  // while chat/media history remains durable in pz_room_events.
+  setInterval(() => { if (me && sbClient) pull(); }, 3500);
   // Mở lại màn hình / có mạng lại: cập nhật ngay, không đợi vòng lặp.
   const wake = () => {
     if (document.hidden) return;
