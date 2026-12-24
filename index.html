@@ -825,7 +825,6 @@ body.pz-guest-mode #guestHomeCard .pz-guest-action-exit .pz-guest-action-copy b 
     }
   }
 </style>
-
 <!-- PEAKZONE PWA INSTALL EXPERIENCE -->
 <style id="peakzone-pwa-install-styles">
   #pz-pwa-install-rail{position:fixed;z-index:10020;right:16px;bottom:16px;display:none;max-width:min(420px,calc(100vw - 32px));font-family:Inter,system-ui,sans-serif}
@@ -853,7 +852,6 @@ body.pz-guest-mode #guestHomeCard .pz-guest-action-exit .pz-guest-action-copy b 
   @media(max-width:600px){#pz-pwa-install-rail{left:12px;right:12px;bottom:12px;max-width:none}#pz-pwa-ios-reopen{right:12px;bottom:12px}.pz-pwa-panel{padding:18px;border-radius:18px}}
   @media(display-mode:standalone){#pz-pwa-install-rail,#pz-pwa-ios-reopen{display:none!important}}
 </style>
-
 </head>
 <body class="min-h-screen flex flex-col">
     <div id="pzPoweredByMark" aria-hidden="true" class="fixed top-3 right-4 z-[60] pointer-events-none select-none flex items-center gap-1.5 text-[9px] sm:text-[10px] tracking-[0.12em] text-slate-500/70"><span class="font-medium">POWERED BY</span><span class="font-semibold tracking-[0.16em] text-slate-500/90">THÙY DƯƠNG</span></div>
@@ -10197,90 +10195,6 @@ button[class*="bg-lime-"], button[class*="bg-emerald-"], a[class*="bg-lime-"], a
 </style>
 
 
-
-<!-- PEAKZONE PWA INSTALL UI: additive layer; existing application views are unchanged -->
-<div id="pz-pwa-install-rail" aria-live="polite">
-  <button id="pz-pwa-install-btn" type="button">
-    <span aria-hidden="true">⬇</span>
-    <span>CÀI ĐẶT APP SÂN PICKLEBALL VÂN TRÌ</span>
-  </button>
-</div>
-<button id="pz-pwa-ios-reopen" type="button">＋ Cài app Vân Trì</button>
-<div id="pz-pwa-ios-modal" role="dialog" aria-modal="true" aria-labelledby="pz-pwa-title">
-  <section class="pz-pwa-panel">
-    <button class="pz-pwa-close" id="pz-pwa-ios-close" type="button" aria-label="Đóng hướng dẫn">×</button>
-    <div class="pz-pwa-brand">
-      <img src="/assets/icons/peakzone-v3-transparent-192.png" alt="Logo Vân Trì Pickleball">
-      <div><strong id="pz-pwa-title">Cài Sân Pickleball Vân Trì</strong><small>Thêm ứng dụng vào màn hình chính iPhone</small></div>
-    </div>
-    <p class="pz-pwa-intro" id="pz-pwa-ios-intro">Làm theo 4 bước đơn giản để mở PEAKZONE như một ứng dụng riêng, thuận tiện mỗi lần sử dụng.</p>
-    <div class="pz-pwa-steps">
-      <div class="pz-pwa-step"><div class="pz-pwa-num">1</div><div><b>Mở bằng Safari</b><span>Nếu đang mở bằng Zalo, Facebook hoặc trình duyệt khác, hãy chọn Mở bằng Safari.</span></div><div class="pz-pwa-step-ico">🧭</div></div>
-      <div class="pz-pwa-step"><div class="pz-pwa-num">2</div><div><b>Nhấn nút Chia sẻ</b><span>Trong Safari, nhấn biểu tượng Chia sẻ ở thanh công cụ.</span></div><div class="pz-pwa-step-ico">↥</div></div>
-      <div class="pz-pwa-step"><div class="pz-pwa-num">3</div><div><b>Chọn “Thêm vào màn hình chính”</b><span>Kéo danh sách tùy chọn xuống nếu bạn chưa nhìn thấy mục này.</span></div><div class="pz-pwa-step-ico">⊞</div></div>
-      <div class="pz-pwa-step"><div class="pz-pwa-num">4</div><div><b>Nhấn “Thêm” để hoàn tất</b><span>Biểu tượng Sân Pickleball Vân Trì sẽ xuất hiện trên màn hình chính.</span></div><div class="pz-pwa-step-ico">✓</div></div>
-    </div>
-    <p class="pz-pwa-note">Lưu ý: iPhone yêu cầu bạn tự xác nhận thao tác “Thêm vào màn hình chính”. Website không thể tự cài ứng dụng thay bạn.</p>
-    <button class="pz-pwa-done" id="pz-pwa-ios-done" type="button">ĐÃ HIỂU</button>
-  </section>
-</div>
-<script id="peakzone-pwa-install-controller">
-(function(){
-  'use strict';
-  var ua=navigator.userAgent||'';
-  var isIOS=/iPad|iPhone|iPod/.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
-  var isAndroid=/Android/i.test(ua);
-  var isStandalone=window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true;
-  var modal=document.getElementById('pz-pwa-ios-modal');
-  var closeBtn=document.getElementById('pz-pwa-ios-close');
-  var doneBtn=document.getElementById('pz-pwa-ios-done');
-  var reopenBtn=document.getElementById('pz-pwa-ios-reopen');
-  var rail=document.getElementById('pz-pwa-install-rail');
-  var installBtn=document.getElementById('pz-pwa-install-btn');
-  var deferredPrompt=null;
-  function openGuide(){if(modal)modal.classList.add('pz-open');}
-  function closeGuide(){
-    if(modal)modal.classList.remove('pz-open');
-    try{localStorage.setItem('pz_ios_install_guide_seen','1');}catch(e){}
-    if(reopenBtn)reopenBtn.style.display=isIOS&&!isStandalone?'block':'none';
-  }
-  if(isIOS&&!isStandalone){
-    if(reopenBtn)reopenBtn.style.display='block';
-    var seen=false;try{seen=localStorage.getItem('pz_ios_install_guide_seen')==='1';}catch(e){}
-    if(!seen){window.setTimeout(openGuide,650);}
-    if(reopenBtn)reopenBtn.addEventListener('click',openGuide);
-    if(closeBtn)closeBtn.addEventListener('click',closeGuide);
-    if(doneBtn)doneBtn.addEventListener('click',closeGuide);
-    if(modal)modal.addEventListener('click',function(e){if(e.target===modal)closeGuide();});
-  }
-  window.addEventListener('beforeinstallprompt',function(e){
-    e.preventDefault();deferredPrompt=e;
-    if(!isStandalone&&rail)rail.style.display='block';
-  });
-  if(installBtn)installBtn.addEventListener('click',async function(){
-    if(!deferredPrompt)return;
-    installBtn.disabled=true;
-    try{
-      deferredPrompt.prompt();
-      await deferredPrompt.userChoice;
-    }catch(err){console.warn('[PEAKZONE PWA install]',err);}
-    deferredPrompt=null;
-    if(rail)rail.style.display='none';
-    installBtn.disabled=false;
-  });
-  window.addEventListener('appinstalled',function(){
-    deferredPrompt=null;
-    if(rail)rail.style.display='none';
-    if(reopenBtn)reopenBtn.style.display='none';
-    if(modal)modal.classList.remove('pz-open');
-  });
-  if(isAndroid&&!isStandalone){
-    // Android install CTA is shown only after Chrome/browser confirms installability
-    // via beforeinstallprompt. No unsupported automatic-install claim is made.
-  }
-})();
-</script>
-
 </body></html>`);
     w.document.close(); w.onload = () => { try { w.focus(); w.print(); } catch (e) {} };
   };
@@ -12167,9 +12081,9 @@ document.addEventListener('DOMContentLoaded',syncBellVisibility);
 <style>body.pz-guest-mode :is([onclick^="openAddPlayerModal"],[onclick="openManualMatchModal()"],[onclick="autoPairMatch()"]){display:none!important}</style>
 <script src="/assets/js/21-peakzone-games.js"></script>
 <script src="/assets/js/21-peakzone-game.js"></script>
-    <script src="/assets/js/22-peakzone-lobby.js?v=20261224-chat-call-homeicon-01"></script>
+    <script src="/assets/js/22-peakzone-lobby.js?v=20261224-chat-call-stability-02"></script>
     <script src="/assets/js/23-peakzone-public-boardrooms.js?v=20261224-piece-clarity-01"></script>
-<script src="/assets/js/17-push-notifications.js?v=20261224-brand-safe-01"></script>
+<script src="/assets/js/17-push-notifications.js?v=20261224-push-once-02"></script>
 <script>
 /* Khách trong phòng được điều phối trận của chính phòng đó */
 (function(){
@@ -12233,6 +12147,89 @@ document.addEventListener('DOMContentLoaded',syncBellVisibility);
     .catch(error => console.warn('[PEAKZONE service worker]', error));
   if (document.readyState === 'complete') register();
   else window.addEventListener('load', register, { once: true });
+})();
+</script>
+
+<!-- PEAKZONE PWA INSTALL UI: additive layer; existing application views are unchanged -->
+<div id="pz-pwa-install-rail" aria-live="polite">
+  <button id="pz-pwa-install-btn" type="button">
+    <span aria-hidden="true">⬇</span>
+    <span>CÀI ĐẶT APP SÂN PICKLEBALL VÂN TRÌ</span>
+  </button>
+</div>
+<button id="pz-pwa-ios-reopen" type="button">＋ Cài app Vân Trì</button>
+<div id="pz-pwa-ios-modal" role="dialog" aria-modal="true" aria-labelledby="pz-pwa-title">
+  <section class="pz-pwa-panel">
+    <button class="pz-pwa-close" id="pz-pwa-ios-close" type="button" aria-label="Đóng hướng dẫn">×</button>
+    <div class="pz-pwa-brand">
+      <img src="/assets/icons/peakzone-v3-transparent-192.png" alt="Logo Vân Trì Pickleball">
+      <div><strong id="pz-pwa-title">Cài Sân Pickleball Vân Trì</strong><small>Thêm ứng dụng vào màn hình chính iPhone</small></div>
+    </div>
+    <p class="pz-pwa-intro" id="pz-pwa-ios-intro">Làm theo 4 bước đơn giản để mở PEAKZONE như một ứng dụng riêng, thuận tiện mỗi lần sử dụng.</p>
+    <div class="pz-pwa-steps">
+      <div class="pz-pwa-step"><div class="pz-pwa-num">1</div><div><b>Mở bằng Safari</b><span>Nếu đang mở bằng Zalo, Facebook hoặc trình duyệt khác, hãy chọn Mở bằng Safari.</span></div><div class="pz-pwa-step-ico">🧭</div></div>
+      <div class="pz-pwa-step"><div class="pz-pwa-num">2</div><div><b>Nhấn nút Chia sẻ</b><span>Trong Safari, nhấn biểu tượng Chia sẻ ở thanh công cụ.</span></div><div class="pz-pwa-step-ico">↥</div></div>
+      <div class="pz-pwa-step"><div class="pz-pwa-num">3</div><div><b>Chọn “Thêm vào màn hình chính”</b><span>Kéo danh sách tùy chọn xuống nếu bạn chưa nhìn thấy mục này.</span></div><div class="pz-pwa-step-ico">⊞</div></div>
+      <div class="pz-pwa-step"><div class="pz-pwa-num">4</div><div><b>Nhấn “Thêm” để hoàn tất</b><span>Biểu tượng Sân Pickleball Vân Trì sẽ xuất hiện trên màn hình chính.</span></div><div class="pz-pwa-step-ico">✓</div></div>
+    </div>
+    <p class="pz-pwa-note">Lưu ý: iPhone yêu cầu bạn tự xác nhận thao tác “Thêm vào màn hình chính”. Website không thể tự cài ứng dụng thay bạn.</p>
+    <button class="pz-pwa-done" id="pz-pwa-ios-done" type="button">ĐÃ HIỂU</button>
+  </section>
+</div>
+<script id="peakzone-pwa-install-controller">
+(function(){
+  'use strict';
+  var ua=navigator.userAgent||'';
+  var isIOS=/iPad|iPhone|iPod/.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  var isAndroid=/Android/i.test(ua);
+  var isStandalone=window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true;
+  var modal=document.getElementById('pz-pwa-ios-modal');
+  var closeBtn=document.getElementById('pz-pwa-ios-close');
+  var doneBtn=document.getElementById('pz-pwa-ios-done');
+  var reopenBtn=document.getElementById('pz-pwa-ios-reopen');
+  var rail=document.getElementById('pz-pwa-install-rail');
+  var installBtn=document.getElementById('pz-pwa-install-btn');
+  var deferredPrompt=null;
+  function openGuide(){if(modal)modal.classList.add('pz-open');}
+  function closeGuide(){
+    if(modal)modal.classList.remove('pz-open');
+    try{localStorage.setItem('pz_ios_install_guide_seen','1');}catch(e){}
+    if(reopenBtn)reopenBtn.style.display=isIOS&&!isStandalone?'block':'none';
+  }
+  if(isIOS&&!isStandalone){
+    if(reopenBtn)reopenBtn.style.display='block';
+    var seen=false;try{seen=localStorage.getItem('pz_ios_install_guide_seen')==='1';}catch(e){}
+    if(!seen){window.setTimeout(openGuide,650);}
+    if(reopenBtn)reopenBtn.addEventListener('click',openGuide);
+    if(closeBtn)closeBtn.addEventListener('click',closeGuide);
+    if(doneBtn)doneBtn.addEventListener('click',closeGuide);
+    if(modal)modal.addEventListener('click',function(e){if(e.target===modal)closeGuide();});
+  }
+  window.addEventListener('beforeinstallprompt',function(e){
+    e.preventDefault();deferredPrompt=e;
+    if(!isStandalone&&rail)rail.style.display='block';
+  });
+  if(installBtn)installBtn.addEventListener('click',async function(){
+    if(!deferredPrompt)return;
+    installBtn.disabled=true;
+    try{
+      deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+    }catch(err){console.warn('[PEAKZONE PWA install]',err);}
+    deferredPrompt=null;
+    if(rail)rail.style.display='none';
+    installBtn.disabled=false;
+  });
+  window.addEventListener('appinstalled',function(){
+    deferredPrompt=null;
+    if(rail)rail.style.display='none';
+    if(reopenBtn)reopenBtn.style.display='none';
+    if(modal)modal.classList.remove('pz-open');
+  });
+  if(isAndroid&&!isStandalone){
+    // Android install CTA is shown only after Chrome/browser confirms installability
+    // via beforeinstallprompt. No unsupported automatic-install claim is made.
+  }
 })();
 </script>
 </body>

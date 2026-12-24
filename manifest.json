@@ -1,9 +1,9 @@
 {
   "id": "/",
   "name": "Sân Pickleball Vân Trì",
-  "short_name": "Vân Trì",
-  "description": "Ứng dụng Sân Pickleball Vân Trì – quản lý sân, check-in và kết nối cộng đồng.",
-  "start_url": "/?source=pwa",
+  "short_name": "Sân Pickleball Vân Trì",
+  "description": "Ứng dụng quản lý sân, điểm danh, giao lưu và trò chuyện của Sân Pickleball Vân Trì.",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "display_override": [
@@ -11,8 +11,8 @@
     "minimal-ui"
   ],
   "orientation": "any",
-  "background_color": "#101c2c",
-  "theme_color": "#101c2c",
+  "background_color": "#000000",
+  "theme_color": "#000000",
   "icons": [
     {
       "src": "/assets/icons/peakzone-v3-transparent-192.png",
@@ -32,10 +32,5 @@
       "type": "image/png",
       "purpose": "maskable"
     }
-  ],
-  "categories": [
-    "sports",
-    "business",
-    "lifestyle"
   ]
 }
