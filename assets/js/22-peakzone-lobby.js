@@ -575,7 +575,7 @@
     hangUp();
     if (tellServer) rpc('pz_lobby_leave', { p_token: token }).catch(fail);
     if (channel) { sbClient.removeChannel(channel); channel = null; }
-    me = null; keep(); chats.length = 0; cursor = null; rtcSeen.clear(); muted = new Set(); game = null; invite = null; activeChatPeer='group'; chatSearch=''; messageSearch=''; replyDraft=null; chatReadMarkers.clear(); if($('pzlVoicePreview')){$('pzlVoicePreview').hidden=true;$('pzlVoicePreview').innerHTML='';}
+    me = null; keep(); chats.length = 0; cursor = null; rtcSeen.clear(); muted = new Set(); myMemberAliases = new Set(); game = null; invite = null; activeChatPeer='group'; chatSearch=''; messageSearch=''; replyDraft=null; chatReadMarkers.clear(); if($('pzlVoicePreview')){$('pzlVoicePreview').hidden=true;$('pzlVoicePreview').innerHTML='';}
     if ($('pzl')) $('pzl').hidden = true;
   }
   async function guestTick() {
@@ -904,6 +904,7 @@
       pullWarning = '';
       const history = cursor === null;
       cursor = Math.max(Number(cursor) || priorCursor, Number(res.cursor) || 0);
+      myMemberAliases = new Set((Array.isArray(res.myAliases) ? res.myAliases : []).map(String).filter(Boolean));
       applyMuted(res.muted);          // áp khóa trước khi xử lý tín hiệu video
       if (history) {
         chats.splice(0,chats.length); voiceAssemblies.clear(); videoAssemblies.clear(); processedMediaEventIds.clear(); loadingChatHistory = true;
@@ -923,7 +924,7 @@
         pendingRealtimeEventFloor = null;
         pendingRealtimeNeedsOverlap = false;
       }
-      if (history) renderChat();
+      if (history) { renderChat(); refreshPastRoomMembers(true); }
     } catch (e) {
       if (/could not find|does not exist|schema cache/i.test(String(e?.message || ''))) {
         noServer = true;
@@ -1014,9 +1015,15 @@
     el.querySelector('.pzl-meet-badges').textContent = el.connectionStatus || (blocked ? '🔇 Đã bị khóa video' : flags);
     el.classList.toggle('camera-off', !frameReady);
   }
+  let pastRoomMembers = [];
+  let myMemberAliases = new Set();
+  const isMyMemberId = id => !!me && (String(id) === String(me.id) || myMemberAliases.has(String(id)));
+  let pastRoomMembersLoadedAt = 0;
+  let pastRoomMembersBusy = false;
   const member = id => {
     if (!me) return null;
-    const base = (cache[me.room] || []).find(e => e.id === id);
+    const base = (cache[me.room] || []).find(e => String(e.id) === String(id))
+      || pastRoomMembers.find(e => String(e.id) === String(id)) || null;
     const profile = window.PZCommunityProfileForMember?.(id);
     return base && profile ? Object.assign({}, base, { avatar_url:profile.avatar_url, avatarUrl:profile.avatar_url }) : base;
   };
@@ -1175,7 +1182,9 @@
   function chatPeerName(peerId) {
     const entry = member(peerId);
     if (entry?.name) return String(entry.name);
-    const last = chats.find(x => x.from === peerId || x.directTo === peerId);
+    const former = pastRoomMembers.find(x => String(x.id) === String(peerId));
+    if (former?.name) return former.name;
+    const last = chats.find(x => String(x.from) === String(peerId) || String(x.directTo) === String(peerId));
     return last?.name || 'Thành viên';
   }
   function chatPeerOnline(peerId) {
@@ -1183,7 +1192,25 @@
     return !!(entry && (entry.online === true || entry.online === 1 || entry.online === 'true' || entry.online === 't'));
   }
   function chatPeerMessages(peerId) {
-    return chats.filter(m => ['read','reaction','edit','pin'].includes(m.kind) ? false : ((m.from === me?.id && m.directTo === peerId) || (m.from === peerId && m.directTo === me?.id)));
+    return chats.filter(m => ['read','reaction','edit','pin'].includes(m.kind) ? false : ((isMyMemberId(m.from) && String(m.directTo) === String(peerId)) || (String(m.from) === String(peerId) && isMyMemberId(m.directTo))));
+  }
+  async function refreshPastRoomMembers(force = false) {
+    if (!me || pastRoomMembersBusy || (!force && Date.now() - pastRoomMembersLoadedAt < 30000)) return;
+    pastRoomMembersBusy = true;
+    const token = me.token;
+    try {
+      const result = await rpcWithTimeout('pz_lobby_past_members', { p_token: token }, 12000);
+      if (!me || me.token !== token || result?.status !== 'ok') return;
+      pastRoomMembers = (Array.isArray(result.members) ? result.members : []).filter(x => x?.id).map(x => ({
+        id:String(x.id), name:String(x.name || 'Thành viên'), online:false, former:true, leftAt:x.leftAt || null
+      }));
+      pastRoomMembersLoadedAt = Date.now();
+      renderConversations();
+    } catch (e) {
+      // SQL44 is additive; old deployments simply keep the active-member behavior.
+      if (!/pz_lobby_past_members|does not exist|schema cache/i.test(String(e?.message || ''))) console.warn('[PeakZone former room members]', e);
+      pastRoomMembersLoadedAt = Date.now();
+    } finally { pastRoomMembersBusy = false; }
   }
   function chatPreview(m) {
     if (!m) return 'Bắt đầu trò chuyện';
@@ -1198,13 +1225,14 @@
   }
   function unreadCount(peerId) {
     const marker = Number(chatReadMarkers.get(`${me?.id}|${peerId}`) || 0);
-    return chatPeerMessages(peerId).filter(m => m.from === peerId && m.directTo === me?.id && !['read','reaction','edit','pin'].includes(m.kind) && Number(m.eventId) > marker).length;
+    return chatPeerMessages(peerId).filter(m => String(m.from) === String(peerId) && isMyMemberId(m.directTo) && !['read','reaction','edit','pin'].includes(m.kind) && Number(m.eventId) > marker).length;
   }
   function renderConversations() {
     const box = $('pzlChatConversations');
     if (!box || !me) return;
     const needle = chatSearch.trim().toLocaleLowerCase('vi');
     const hiddenSet = hiddenChatMessages();
+    if (!pastRoomMembersLoadedAt || Date.now() - pastRoomMembersLoadedAt > 30000) refreshPastRoomMembers(false);
     const groupMessages = chats.filter(m => !m.directTo && !['read','reaction','edit','pin'].includes(m.kind) && !isChatMessageHidden(m.messageId, hiddenSet));
     const groupEntrySeen = hasEnteredGroupChat();
     const searchBox = $('pzlChatSearch')?.closest('.pzl-conv-search');
@@ -1212,11 +1240,21 @@
     // Chỉ liệt kê hội thoại đã có trao đổi; khi tìm kiếm thì cho phép tìm mọi thành viên.
     if (searchBox) searchBox.hidden = false;
     const latestByPeer = peer => chatPeerMessages(peer).filter(m => !['read','reaction','edit','pin'].includes(m.kind) && !isChatMessageHidden(m.messageId, hiddenSet)).slice().sort((a,b)=>chatMillis(b.sentAt)-chatMillis(a.sentAt))[0];
-    const people = (cache[me.room] || []).filter(e => e && e.id && e.id !== me.id)
+    const peopleById = new Map();
+    (cache[me.room] || []).filter(e => e && e.id && e.id !== me.id).forEach(e => peopleById.set(String(e.id), { ...e }));
+    pastRoomMembers.forEach(e => { if (!peopleById.has(String(e.id))) peopleById.set(String(e.id), { ...e, online:false, former:true }); });
+    // Keep previous private-message contacts searchable even after their old room roster row ages out.
+    chats.forEach(m => {
+      if (!m.directTo) return;
+      const peerId = isMyMemberId(m.from) ? String(m.directTo) : String(m.from || '');
+      if (!peerId || isMyMemberId(peerId) || peopleById.has(peerId)) return;
+      peopleById.set(peerId, { id:peerId, name:String(m.from) === peerId ? String(m.name || 'Thành viên') : chatPeerName(peerId), online:false, former:true });
+    });
+    const people = [...peopleById.values()]
       .map(e => ({ ...e, ...(window.PZCommunityProfileForMember?.(e.id) || {}), __last: latestByPeer(e.id) }))
       .filter(e => needle
         ? String(e.name || '').toLocaleLowerCase('vi').includes(needle) || chatPreview(e.__last).toLocaleLowerCase('vi').includes(needle)
-        : (!!e.__last || activeChatPeer === e.id))
+        : (!!e.__last || activeChatPeer === e.id || (!e.former && chatPeerOnline(e.id))))
       .sort((a,b) => (b.__last ? chatMillis(b.__last.sentAt) : 0)-(a.__last ? chatMillis(a.__last.sentAt) : 0) || Number(!!b.online)-Number(!!a.online) || String(a.name||'').localeCompare(String(b.name||''),'vi'));
     const groupLast = groupMessages.slice().sort((a,b)=>chatMillis(b.sentAt)-chatMillis(a.sentAt))[0];
     const threadOpen = !!$('pzlMessenger')?.classList.contains('thread-open');
@@ -1232,7 +1270,7 @@
       if (isThreadHidden(e.id, last) && activeChatPeer !== e.id) return '';
       const avatarUrl = chatHeadAvatarUrl(e);
       const avatarMarkup = avatarUrl ? `<img src="${h(avatarUrl)}" alt="" loading="lazy" decoding="async">` : h(chatInitial(e.name));
-      return `<div class="pzl-conversation-line"><button type="button" class="pzl-conversation${active}" data-chat-peer="${h(e.id)}"><span class="pzl-conv-avatar">${avatarMarkup}<i class="${chatPeerOnline(e.id)?'online':''}"></i></span><span class="pzl-conv-copy"><b>${h(e.name || 'Thành viên')}</b><small>${h(chatPreview(last))}</small></span><span class="pzl-conv-meta"><small>${last ? h(chatTimeLabel(last.sentAt)) : (chatPeerOnline(e.id)?'Đang online':'')}</small>${count ? `<i>${count>99?'99+':count}</i>` : ''}</span></button><button type="button" class="pzl-conv-delete" data-chat-delete-thread="${h(e.id)}" title="Xóa cuộc trò chuyện" aria-label="Xóa cuộc trò chuyện với ${h(e.name || 'thành viên')}">🗑</button></div>`;
+      return `<div class="pzl-conversation-line"><button type="button" class="pzl-conversation${active}" data-chat-peer="${h(e.id)}"><span class="pzl-conv-avatar">${avatarMarkup}<i class="${chatPeerOnline(e.id)?'online':''}"></i></span><span class="pzl-conv-copy"><b>${h(e.name || 'Thành viên')}</b><small>${e.former ? 'Đã rời phòng · ' : ''}${h(chatPreview(last))}</small></span><span class="pzl-conv-meta"><small>${last ? h(chatTimeLabel(last.sentAt)) : (chatPeerOnline(e.id)?'Đang online':'')}</small>${count ? `<i>${count>99?'99+':count}</i>` : ''}</span></button><button type="button" class="pzl-conv-delete" data-chat-delete-thread="${h(e.id)}" title="Xóa cuộc trò chuyện" aria-label="Xóa cuộc trò chuyện với ${h(e.name || 'thành viên')}">🗑</button></div>`;
     }).join('');
     const emptyPrivateRow = needle
       ? '<div class="pzl-conv-empty">Không tìm thấy thành viên phù hợp.</div>'
@@ -1263,8 +1301,8 @@
     const recent = new Map();
     chats.forEach(m => {
       if (!m || !m.directTo || ['read','reaction','edit','pin'].includes(m.kind)) return;
-      const peerId = String(m.from === me.id ? m.directTo : m.from || '');
-      if (!peerId || peerId === String(me.id)) return;
+      const peerId = String(isMyMemberId(m.from) ? m.directTo : m.from || '');
+      if (!peerId || isMyMemberId(peerId)) return;
       const stamp = chatMillis(m.sentAt);
       if (!recent.has(peerId) || stamp > recent.get(peerId)) recent.set(peerId, stamp);
     });
@@ -1325,7 +1363,7 @@
     const messenger = $('pzlMessenger');
     if (!me || activeChatPeer === 'group' || tab !== 'chat' || $('pzlPane-chat')?.hidden || !messenger?.classList.contains('thread-open')) return;
     const peer = activeChatPeer;
-    const latest = chatPeerMessages(peer).filter(m => m.from === peer && m.directTo === me.id && Number(m.eventId)>0)
+    const latest = chatPeerMessages(peer).filter(m => String(m.from) === String(peer) && isMyMemberId(m.directTo) && Number(m.eventId)>0)
       .sort((a,b)=>Number(b.eventId)-Number(a.eventId))[0];
     if (!latest) return;
     const key = `${me.id}|${peer}`;
@@ -1337,7 +1375,7 @@
   }
   function openChatThread(peerId) {
     if (!me) return;
-    if (peerId !== 'group' && !member(peerId)) return toast('Thành viên này không còn trong sảnh.', 'warning');
+    if (peerId !== 'group' && !member(peerId) && !chats.some(m => String(m.from) === String(peerId) || String(m.directTo) === String(peerId))) return toast('Không tìm thấy thành viên trong lịch sử phòng.', 'warning');
     activeChatPeer = peerId || 'group';
     if (activeChatPeer === 'group') markGroupChatEntered();
     if (activeChatPeer !== 'group') rememberChatHeadPeer(activeChatPeer);
@@ -1353,7 +1391,7 @@
   function addChat(m) {
     if (!m || !me) return;
     // Private messages (including media, read receipts and edits) are only visible to sender and recipient.
-    if (m.directTo && String(m.directTo) !== String(me.id) && String(m.from) !== String(me.id)) return;
+    if (m.directTo && !isMyMemberId(m.directTo) && !isMyMemberId(m.from)) return;
     // Media chunk handlers run before the normal message de-duplication path.
     // Remember their event IDs so the pull overlap cannot repeatedly rebuild audio/video blobs.
     if (/^(voice_chunk|voice_done|video_chunk|video_done)$/.test(String(m.kind || '')) && Number(m.eventId) > 0) {
@@ -1619,7 +1657,7 @@
   }
 
   function chatMessageHtml(m, favorites = favoriteChatMessages()) {
-    const mine = m.from === me.id, ownClass = mine ? ' mine' : '';
+    const mine = isMyMemberId(m.from), ownClass = mine ? ' mine' : '';
     const sticker = /^\[\[PZ_STICKER:([^\]]+)\]\]$/.exec(String(m.text || ''));
     const stickerEmoji = sticker && CHAT_STICKERS.includes(sticker[1]) ? sticker[1] : '';
     const stickerImage = sticker ? CHAT_IMAGE_STICKER_MAP.get(sticker[1]) : null;
@@ -1636,8 +1674,8 @@
     const quote = m.replyTo ? `<div class="pzl-chat-quote"><b>${h(m.replyTo.name || 'Tin nhắn được trả lời')}</b><small>${h(m.replyTo.text || 'Tin nhắn')}</small></div>` : '';
     const reactions = (m.reactions||[]).reduce((acc,x)=>{acc[x.emoji]=(acc[x.emoji]||0)+1;return acc;},{});
     const reactionHtml = Object.entries(reactions).map(([emoji,count])=>`<span class="pzl-reaction-chip">${h(emoji)} ${count}</span>`).join('');
-    const canRecall = mine && !m.pending && !!m.messageId && !m.recalled;
-    const canEdit = mine && !m.pending && !m.poll && !m.recalled && !m.imageData && !m.audio && !m.audioUrl && !m.videoUrl && !!String(m.text || '').trim() && !isStickerMessage;
+    const canRecall = String(m.from) === String(me.id) && !m.pending && !!m.messageId && !m.recalled;
+    const canEdit = String(m.from) === String(me.id) && !m.pending && !m.poll && !m.recalled && !m.imageData && !m.audio && !m.audioUrl && !m.videoUrl && !!String(m.text || '').trim() && !isStickerMessage;
     const favorite = favorites.has(String(m.messageId));
     const readKey = `${m.directTo}|${me.id}`;
     const read = mine && m.directTo && Number(chatReadMarkers.get(readKey)||0)>=Number(m.eventId) ? '<span class="pzl-chat-read">Đã xem</span>' : '';
@@ -1650,7 +1688,7 @@
   }
   function chatMessageInActiveThread(m) {
     if (activeChatPeer === 'group') return !m.directTo;
-    return (m.from === me.id && m.directTo === activeChatPeer) || (m.from === activeChatPeer && m.directTo === me.id);
+    return (isMyMemberId(m.from) && String(m.directTo) === String(activeChatPeer)) || (String(m.from) === String(activeChatPeer) && isMyMemberId(m.directTo));
   }
   function appendChatMessage(m) {
     if (loadingChatHistory || !me || !m) return;
@@ -1716,9 +1754,9 @@
     }
     const titleEl = $('pzlChatHeaderTitle'); if (titleEl) titleEl.textContent = title;
     const headerCallActions = $('pzlChatHeaderActions');
-    if (headerCallActions) headerCallActions.hidden = activeChatPeer === 'group';
+    if (headerCallActions) headerCallActions.hidden = activeChatPeer === 'group' || !!member(activeChatPeer)?.former || !member(activeChatPeer);
     if (live) live.textContent = activeChatPeer === 'group' ? `${onlineCount} đang online` : (chatPeerOnline(activeChatPeer) ? 'Đang online' : 'Không hoạt động');
-    if (subtitle) subtitle.textContent = activeChatPeer === 'group' ? `Nhóm chung · ${onlineCount} thành viên đang hoạt động` : 'Tin nhắn riêng tư · Chỉ hai người nhìn thấy';
+    if (subtitle) subtitle.textContent = activeChatPeer === 'group' ? `Nhóm chung · ${onlineCount} thành viên đang hoạt động` : (member(activeChatPeer)?.former ? 'Tin nhắn riêng tư · Thành viên đã rời phòng; họ xem được khi vào lại PEAKZONE' : 'Tin nhắn riêng tư · Chỉ hai người nhìn thấy');
     const composer = $('pzlText'); if (composer) composer.placeholder = activeChatPeer === 'group' ? 'Nhắn tin cho cả sảnh…' : `Nhắn riêng cho ${title}…`;
     const pollCreateButton = $('pzlPollCreate'); if (pollCreateButton) pollCreateButton.hidden = activeChatPeer !== 'group';
     const messenger = $('pzlMessenger'); if (messenger) messenger.classList.toggle('thread-open', !!messenger.classList.contains('thread-open'));
@@ -4310,7 +4348,7 @@
 <button type="button" class="pzl-board-option" data-board-open="public"><strong>🌐 Phòng cờ công khai</strong><small>Tạo phòng, nhập mã và xin vào phòng</small></button>
 </div>
 <div id="pzlPublicBoards" hidden><button type="button" class="pzl-board-back" data-board-back="hub">← Danh mục Phòng cờ</button><div id="pzlPublicBoardsMount"></div></div>
-</section><section id="pzlPane-game" hidden></section><section id="pzlPane-chat" hidden><div class="pzl-messenger" id="pzlMessenger"><aside class="pzl-conversations"><div class="pzl-conv-head"><button type="button" class="pzl-chat-exit" data-chat-exit aria-label="Trở về sảnh">‹</button><div class="pzl-conv-heading"><b>Trò chuyện</b><small>Nhóm chung và tin nhắn riêng</small></div><button type="button" class="pzl-conv-head-icon" data-pz-install-app title="Đưa Sân Pickleball Vân Trì ra màn hình chính" aria-label="Cài Sân Pickleball Vân Trì ra màn hình chính">⌂</button><button type="button" class="pzl-conv-head-icon" data-chat-bubble-enable title="Hiện bong bóng chat" aria-label="Hiện bong bóng chat">💬</button></div><label class="pzl-conv-search"><span>🔍</span><input id="pzlChatSearch" type="search" placeholder="Tìm người để chat riêng…" autocomplete="off"></label><div id="pzlChatConversations" class="pzl-conv-list"></div></aside><div class="pzl-chat-main"><div class="pzl-chat-header"><button type="button" class="pzl-chat-back" data-chat-back aria-label="Quay lại danh sách">‹</button><div id="pzlChatHeaderAvatar" class="pzl-chat-header-icon pzl-chat-group-avatar">👥</div><div class="pzl-chat-header-title"><b id="pzlChatHeaderTitle">Trà đá Vân Trì</b><small id="pzlChatSubtitle">Trò chuyện cùng thành viên · Phòng ${h(me?.room || '')}</small></div><span class="pzl-chat-live" id="pzlChatLive">Đang kết nối</span><div id="pzlChatHeaderActions" class="pzl-chat-header-actions" hidden aria-label="Gọi riêng"><button type="button" class="pzl-chat-header-call" data-chat-call="mic" aria-label="Gọi thoại" title="Gọi thoại"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5 8 3l3 4-2 2c1.1 2.2 2.8 3.9 5 5l2-2 4 3-1.5 3c-.4.8-1.3 1.2-2.2 1-6.6-1.5-11.3-6.2-12.8-12.8-.2-.9.2-1.8 1-2.2Z"/></svg></button><button type="button" class="pzl-chat-header-call video" data-chat-call="video" aria-label="Gọi video" title="Gọi video"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3z"/></svg></button></div></div><label class="pzl-message-search"><span>🔍</span><input id="pzlMessageSearch" type="search" placeholder="Tìm trong tin nhắn…" autocomplete="off"></label><div id="pzlLog" aria-live="polite"></div><div id="pzlReplyPreview" hidden></div><div id="pzlVoicePreview" hidden></div><div id="pzlEmojiPicker" class="pzl-emoji-picker" hidden>${['😀','😁','😂','🥰','😍','😘','😎','😭','😮','👍','👏','🙏','❤️','💖','🎉','🔥','🍵'].map(e=>`<button type="button" data-chat-insert-emoji="${e}">${e}</button>`).join('')}</div><div id="pzlStickerPicker" class="pzl-sticker-picker" hidden>
+</section><section id="pzlPane-game" hidden></section><section id="pzlPane-chat" hidden><div class="pzl-messenger" id="pzlMessenger"><aside class="pzl-conversations"><div class="pzl-conv-head"><button type="button" class="pzl-chat-exit" data-chat-exit aria-label="Trở về sảnh">‹</button><div class="pzl-conv-heading"><b>Trò chuyện</b><small>Nhóm chung và tin nhắn riêng</small></div><button type="button" class="pzl-conv-head-icon" data-pz-install-app title="Đưa Sân Pickleball Vân Trì ra màn hình chính" aria-label="Cài Sân Pickleball Vân Trì ra màn hình chính">⌂</button><button type="button" class="pzl-conv-head-icon" data-chat-bubble-enable title="Hiện bong bóng chat" aria-label="Hiện bong bóng chat">💬</button></div><label class="pzl-conv-search"><span>🔍</span><input id="pzlChatSearch" type="search" placeholder="Tìm thành viên đang hoặc đã rời phòng…" autocomplete="off"></label><div id="pzlChatConversations" class="pzl-conv-list"></div></aside><div class="pzl-chat-main"><div class="pzl-chat-header"><button type="button" class="pzl-chat-back" data-chat-back aria-label="Quay lại danh sách">‹</button><div id="pzlChatHeaderAvatar" class="pzl-chat-header-icon pzl-chat-group-avatar">👥</div><div class="pzl-chat-header-title"><b id="pzlChatHeaderTitle">Trà đá Vân Trì</b><small id="pzlChatSubtitle">Trò chuyện cùng thành viên · Phòng ${h(me?.room || '')}</small></div><span class="pzl-chat-live" id="pzlChatLive">Đang kết nối</span><div id="pzlChatHeaderActions" class="pzl-chat-header-actions" hidden aria-label="Gọi riêng"><button type="button" class="pzl-chat-header-call" data-chat-call="mic" aria-label="Gọi thoại" title="Gọi thoại"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5 8 3l3 4-2 2c1.1 2.2 2.8 3.9 5 5l2-2 4 3-1.5 3c-.4.8-1.3 1.2-2.2 1-6.6-1.5-11.3-6.2-12.8-12.8-.2-.9.2-1.8 1-2.2Z"/></svg></button><button type="button" class="pzl-chat-header-call video" data-chat-call="video" aria-label="Gọi video" title="Gọi video"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3z"/></svg></button></div></div><label class="pzl-message-search"><span>🔍</span><input id="pzlMessageSearch" type="search" placeholder="Tìm trong tin nhắn…" autocomplete="off"></label><div id="pzlLog" aria-live="polite"></div><div id="pzlReplyPreview" hidden></div><div id="pzlVoicePreview" hidden></div><div id="pzlEmojiPicker" class="pzl-emoji-picker" hidden>${['😀','😁','😂','🥰','😍','😘','😎','😭','😮','👍','👏','🙏','❤️','💖','🎉','🔥','🍵'].map(e=>`<button type="button" data-chat-insert-emoji="${e}">${e}</button>`).join('')}</div><div id="pzlStickerPicker" class="pzl-sticker-picker" hidden>
   <div class="pzl-sticker-tabs" role="tablist" aria-label="Danh mục nhãn dán">
     <button type="button" class="active" data-chat-sticker-category="all" aria-pressed="true">✨ Tất cả</button>
     <button type="button" data-chat-sticker-category="vantri-funny" aria-pressed="false">😂 Anh Vân Trì</button>
@@ -5027,7 +5065,7 @@
   function updateChatFabBadge() {
     if (!me) { fabBadge.hidden = true; return; }
     const hiddenSet = hiddenChatMessages();
-    const unread = chats.filter(m => m.directTo === me.id && m.from !== me.id && !['read','reaction','edit','pin'].includes(m.kind) && Number(m.eventId) > Number(chatReadMarkers.get(`${me.id}|${m.from}`)||0) && !isChatMessageHidden(m.messageId, hiddenSet)).length;
+    const unread = chats.filter(m => isMyMemberId(m.directTo) && !isMyMemberId(m.from) && !['read','reaction','edit','pin'].includes(m.kind) && Number(m.eventId) > Number(chatReadMarkers.get(`${me.id}|${m.from}`)||0) && !isChatMessageHidden(m.messageId, hiddenSet)).length;
     const nextText = unread > 99 ? '99+' : String(unread);
     if (fabBadge.textContent !== nextText) fabBadge.textContent = nextText;
     const nextHidden = unread < 1;

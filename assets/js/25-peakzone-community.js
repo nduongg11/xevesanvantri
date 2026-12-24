@@ -13,7 +13,21 @@
   const baseUrl = () => (typeof SUPABASE_URL !== 'undefined' ? SUPABASE_URL : window.SUPABASE_URL || '').replace(/\/$/, '');
   const anonKey = () => typeof SUPABASE_KEY !== 'undefined' ? SUPABASE_KEY : window.SUPABASE_KEY || '';
   const client = () => typeof sbClient !== 'undefined' ? sbClient : window.sbClient;
-  const state = { open:false, profile:null, profiles:new Map(), posts:[], nextBefore:null, hasMore:false, busy:false, filter:'all', channel:null, profileChannel:null, newItems:0, commentsOpen:new Set(), replyingTo:null };
+  const state = { open:false, profile:null, profiles:new Map(), posts:[], nextBefore:null, hasMore:false, busy:false, filter:'all', channel:null, profileChannel:null, newItems:0, commentsOpen:new Set(), replyingTo:null, stickers:[] };
+  const REACTIONS = [{id:'love',emoji:'❤️',label:'Thả tim'},{id:'haha',emoji:'😂',label:'Haha'},{id:'sad',emoji:'😢',label:'Buồn'},{id:'angry',emoji:'😡',label:'Phẫn nộ'}];
+  const stickerById = id => state.stickers.find(x => x.id === id && String(x.file || '').startsWith('/assets/stickers/')) || null;
+  const commentContentHtml = value => {
+    const text = String(value || '');
+    const match = /^\[\[PZ_COMMUNITY_STICKER:([A-Za-z0-9_-]{1,80})\]\]$/.exec(text);
+    if (match) { const sticker = stickerById(match[1]); if (sticker) return `<img class="pzc-comment-sticker" src="${esc(sticker.file)}" alt="${esc(sticker.label || 'Nhãn dán')}" loading="lazy">`; }
+    return esc(text).replace(/\n/g,'<br>');
+  };
+  async function loadStickerCatalog(){
+    if (state.stickers.length) return;
+    try { const r=await fetch('/assets/stickers/catalog.json',{cache:'force-cache'}); if(!r.ok) return; const rows=await r.json();
+      state.stickers=(Array.isArray(rows)?rows:[]).filter(x=>/^[A-Za-z0-9_-]{1,80}$/.test(String(x.id||'')) && String(x.file||'').startsWith('/assets/stickers/') && String(x.file||'').endsWith('.webp')).slice(0,160);
+    } catch(e){ console.warn('[PEAKZONE sticker catalog]',e); }
+  }
   const api = async (action, extra = {}) => {
     const c = ctx();
     if (!c?.token) throw new Error('Hãy vào Sảnh chờ hoặc Trà đá Vân Trì trước khi sử dụng Cộng đồng.');
@@ -49,9 +63,9 @@
     if (document.getElementById(STYLE_ID)) return;
     const style = document.createElement('style'); style.id = STYLE_ID;
     style.textContent = `
-      #${ROOT_ID}{position:fixed;inset:0;z-index:10080;background:#07111feF;display:none;align-items:center;justify-content:center;padding:12px;color:#eaf2fb}
+      #${ROOT_ID}{position:fixed;inset:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);z-index:10080;background:#07111feF;display:none;align-items:center;justify-content:center;padding:12px;color:#eaf2fb;overscroll-behavior:contain}
       #${ROOT_ID}.open{display:flex}#${ROOT_ID} *{box-sizing:border-box}
-      #${ROOT_ID} .pzc-shell{width:min(100%,820px);height:min(94dvh,940px);display:flex;flex-direction:column;overflow:hidden;background:#101e32;border:1px solid #34465e;border-radius:20px;box-shadow:0 24px 80px #0009}
+      #${ROOT_ID} .pzc-shell{width:min(100%,820px);height:min(94vh,940px);height:min(94svh,940px);max-height:100%;display:flex;flex-direction:column;overflow:hidden;background:#101e32;border:1px solid #34465e;border-radius:20px;box-shadow:0 24px 80px #0009;transform:none;zoom:1}
       #${ROOT_ID} .pzc-top{display:flex;align-items:center;gap:12px;padding:14px 16px;background:linear-gradient(120deg,#102747,#183b60);border-bottom:1px solid #34465e;flex:0 0 auto}
       #${ROOT_ID} .pzc-top-copy{flex:1;min-width:0}#${ROOT_ID} .pzc-top h2{margin:0;font-size:18px;font-weight:900;letter-spacing:.02em}#${ROOT_ID} .pzc-top small{display:block;color:#bfd3e8;font-size:11px;margin-top:2px}
       #${ROOT_ID} button{cursor:pointer;touch-action:manipulation}#${ROOT_ID} .pzc-icon-btn{background:#213a59;color:#fff;border:1px solid #416080;border-radius:10px;padding:8px 11px;font-weight:800}
@@ -59,26 +73,37 @@
       #${ROOT_ID} .pzc-profile-bar{display:flex;align-items:center;gap:10px;padding:11px;border:1px solid #334a65;background:#172a43;border-radius:14px;margin-bottom:12px}
       #${ROOT_ID} .pzc-profile-meta{flex:1;min-width:0}#${ROOT_ID} .pzc-profile-meta b{display:block;font-size:13px}#${ROOT_ID} .pzc-profile-meta small{display:block;color:#a9bed3;font-size:11px;margin-top:2px}
       #${ROOT_ID} .pzc-compose{padding:12px;border:1px solid #39516d;background:#172a43;border-radius:15px;display:grid;gap:9px;margin-bottom:12px}
-      #${ROOT_ID} textarea,#${ROOT_ID} select{width:100%;background:#0c192b;color:#f8fafc;border:1px solid #425a75;border-radius:10px;padding:10px;font:inherit;font-size:14px;min-height:44px}
+      #${ROOT_ID} textarea,#${ROOT_ID} select,#${ROOT_ID} input{width:100%;background:#0c192b;color:#f8fafc;border:1px solid #425a75;border-radius:10px;padding:10px;font:inherit;font-size:16px!important;min-height:44px;zoom:1;transform:none}
       #${ROOT_ID} textarea{min-height:82px;resize:vertical}#${ROOT_ID} .pzc-compose-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
       #${ROOT_ID} .pzc-file-label{display:inline-flex;align-items:center;gap:6px;padding:8px 10px;border-radius:10px;background:#203a59;color:#dbeafe;font-size:12px;font-weight:800}
       #${ROOT_ID} .pzc-primary{background:#b7ec3d;color:#17240b;border:0;border-radius:10px;padding:10px 16px;font-size:12px;font-weight:950}
       #${ROOT_ID} .pzc-filter{display:flex;gap:7px;overflow:auto;padding:2px 0 12px;scrollbar-width:none}#${ROOT_ID} .pzc-filter button{white-space:nowrap;border:1px solid #405873;background:#172a43;color:#d1deeb;border-radius:999px;padding:7px 12px;font-size:11px;font-weight:800}#${ROOT_ID} .pzc-filter button.active{background:#d9f99d;color:#26340f;border-color:#d9f99d}
       #${ROOT_ID} .pzc-post{padding:13px;margin-bottom:11px;border:1px solid #344b65;background:#f8fafc;color:#162538;border-radius:15px;box-shadow:0 4px 18px #0002}
-      #${ROOT_ID} .pzc-post-head{display:flex;align-items:center;gap:9px}.pzc-post-author{flex:1;min-width:0}.pzc-post-author b{display:block;font-size:13px}.pzc-post-author small{display:block;font-size:10px;color:#64748b;margin-top:2px}
-      #${ROOT_ID} .pzc-post p{font-size:13px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0}
+      #${ROOT_ID} .pzc-post-head{display:flex;align-items:center;gap:9px}.pzc-post-author{flex:1;min-width:0}.pzc-post-author b{display:block;font-size:15px}.pzc-post-author small{display:block;font-size:12px;color:#64748b;margin-top:2px}
+      #${ROOT_ID} .pzc-post p{font-size:16px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0}
       #${ROOT_ID} .pzc-verified{display:inline-flex;align-items:center;gap:4px;padding:5px 8px;background:#dcfce7;color:#166534;border-radius:999px;font-size:10px;font-weight:900;margin:8px 0 2px}
       #${ROOT_ID} .pzc-media{display:grid;gap:5px;margin:8px 0;border-radius:12px;overflow:hidden}.pzc-media img,.pzc-media video{display:block;width:100%;max-height:430px;object-fit:cover;background:#0b1728}.pzc-media.multi{grid-template-columns:repeat(2,minmax(0,1fr))}.pzc-media.multi img{height:180px}
       #${ROOT_ID} .pzc-post-actions{display:flex;gap:8px;align-items:center;border-top:1px solid #e2e8f0;padding-top:9px;margin-top:9px}#${ROOT_ID} .pzc-post-actions button{border:0;background:transparent;color:#475569;font-size:12px;font-weight:800;padding:5px 7px}#${ROOT_ID} .pzc-post-actions button.liked{color:#0b78c4}
-      #${ROOT_ID} .pzc-comments{margin-top:9px;padding-top:8px;border-top:1px solid #e2e8f0}#${ROOT_ID} .pzc-comment{font-size:11px;margin:6px 0;color:#334155;line-height:1.4}#${ROOT_ID} .pzc-comment b{margin-right:5px}
-      #${ROOT_ID} .pzc-comment-form{display:flex;gap:6px;margin-top:8px}#${ROOT_ID} .pzc-comment-form input{min-width:0;flex:1;border:1px solid #cbd5e1;border-radius:999px;padding:9px 12px;font-size:12px;color:#0f172a}
+      #${ROOT_ID} .pzc-comments{margin-top:9px;padding-top:8px;border-top:1px solid #e2e8f0}#${ROOT_ID} .pzc-comment{font-size:15px;margin:8px 0;color:#334155;line-height:1.5}#${ROOT_ID} .pzc-comment b{margin-right:5px}
+      #${ROOT_ID} .pzc-comment-form{display:flex;gap:6px;margin-top:8px}#${ROOT_ID} .pzc-comment-form input{min-width:0;flex:1;border:1px solid #cbd5e1;border-radius:999px;padding:10px 13px;font-size:16px!important;color:#0f172a;background:#fff}
       #${ROOT_ID} .pzc-empty{padding:28px 16px;text-align:center;color:#b7c7d9;border:1px dashed #49617c;border-radius:14px;font-size:13px}
       #${ROOT_ID} .pzc-more{width:100%;margin:8px 0 18px;background:#233c5b;border:1px solid #49617c;color:#dbeafe;border-radius:10px;padding:11px;font-size:12px;font-weight:800}
       #${ROOT_ID} .pzc-new-banner{position:sticky;top:0;z-index:3;width:100%;margin-bottom:9px;background:#0e7490;color:#fff;border:0;border-radius:999px;padding:8px;font-size:11px;font-weight:900}
       #${ROOT_ID} .pzc-avatar-fallback{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:#dbeafe;color:#1e3a5f;font-weight:900;font-size:12px}
       #${ROOT_ID} .pzc-error{padding:12px;border-radius:10px;background:#4c1d22;color:#fecaca;font-size:12px}
-      @media(max-width:560px){#${ROOT_ID}{padding:0}#${ROOT_ID} .pzc-shell{width:100%;height:100dvh;max-height:100dvh;border:0;border-radius:0}#${ROOT_ID} .pzc-top{padding:12px}#${ROOT_ID} .pzc-body{padding:10px}#${ROOT_ID} .pzc-media.multi img{height:145px}}
+      #${ROOT_ID} .pzc-reactions{display:flex;flex-wrap:wrap;gap:6px;padding-top:9px;border-top:1px solid #e2e8f0;margin-top:9px}
+      #${ROOT_ID} .pzc-reactions button{border:1px solid #dbe3ed;background:#f1f5f9;color:#334155;border-radius:999px;padding:6px 10px;font-size:13px;font-weight:800}
+      #${ROOT_ID} .pzc-reactions button.active{background:#dbeafe;border-color:#60a5fa;color:#1d4ed8}
+      #${ROOT_ID} .pzc-comment-tools{margin-top:7px}
+      #${ROOT_ID} .pzc-sticker-toggle{border:1px solid #cbd5e1;background:#f1f5f9;color:#334155;border-radius:999px;padding:7px 10px;font-size:12px;font-weight:800}
+      #${ROOT_ID} .pzc-sticker-picker{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;max-height:180px;overflow:auto;padding:8px;margin:7px 0;background:#e2e8f0;border-radius:12px}
+      #${ROOT_ID} .pzc-sticker-picker[hidden]{display:none}
+      #${ROOT_ID} .pzc-sticker-picker button{border:1px solid #cbd5e1;background:#fff;border-radius:8px;padding:4px;min-width:0}
+      #${ROOT_ID} .pzc-sticker-picker img{width:100%;height:54px;object-fit:contain}
+      #${ROOT_ID} .pzc-comment-sticker{display:block;width:112px;max-height:112px;object-fit:contain;margin:3px 0}
+      @media(max-width:560px){#${ROOT_ID}{padding:0}#${ROOT_ID} .pzc-shell{width:100%;height:100%;max-height:100%;border:0;border-radius:0}#${ROOT_ID} .pzc-top{padding:calc(10px + env(safe-area-inset-top,0px)) 12px 10px}#${ROOT_ID} .pzc-body{padding:10px 10px calc(12px + env(safe-area-inset-bottom,0px))}#${ROOT_ID} .pzc-media.multi img{height:145px}#${ROOT_ID} .pzc-sticker-picker{grid-template-columns:repeat(5,minmax(0,1fr))}}
     `;
+    style.textContent += `\n      html.pzc-modal-open,body.pzc-modal-open{overscroll-behavior:none}\n      body.pzc-modal-open{overflow:hidden}\n    `;
     document.head.appendChild(style);
   }
   function ensureRoot() {
@@ -115,7 +140,7 @@
     const filtered = state.posts.filter(p => state.filter === 'all' || p.category === state.filter);
     box.innerHTML = `
       <div class="pzc-profile-bar">${avatar(state.profile?.avatar_url,state.profile?.display_name,'48px')}<div class="pzc-profile-meta"><b>${esc(state.profile?.display_name || 'Người chơi PEAKZONE')}</b><small>Ảnh đại diện dùng chung trong chat, cuộc gọi và Cộng đồng.</small></div><button class="pzc-icon-btn" type="button" data-pzc-avatar>Đổi avatar</button><input id="pzcAvatarFile" type="file" accept="image/jpeg,image/png,image/webp" hidden></div>
-      <form class="pzc-compose" data-pzc-compose><textarea name="content" maxlength="2200" placeholder="Hôm nay bạn có khoảnh khắc nào muốn chia sẻ?" aria-label="Nội dung bài đăng"></textarea><div class="pzc-compose-row"><select name="category" aria-label="Loại bài viết"><option value="moment">Khoảnh khắc</option><option value="checkin">Check-in tại sân</option><option value="achievement">Thành tích</option><option value="gathering">Giao lưu</option></select><label class="pzc-file-label">📷 Ảnh / 🎬 Video<input name="media" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime" multiple hidden></label><span data-pzc-file-note style="font-size:10px;color:#a9bed3">Tối đa 10 ảnh hoặc 1 video (60 giây)</span><button class="pzc-primary" type="submit">ĐĂNG BÀI</button></div></form>
+      <form class="pzc-compose" data-pzc-compose><textarea name="content" maxlength="2200" placeholder="Hôm nay bạn có khoảnh khắc nào muốn chia sẻ?" aria-label="Nội dung bài đăng" inputmode="text" autocomplete="off"></textarea><div class="pzc-compose-row"><select name="category" aria-label="Loại bài viết"><option value="moment">Khoảnh khắc</option><option value="checkin">Check-in tại sân</option><option value="achievement">Thành tích</option><option value="gathering">Giao lưu</option></select><label class="pzc-file-label">📷 Ảnh / 🎬 Video<input name="media" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime" multiple hidden></label><span data-pzc-file-note style="font-size:10px;color:#a9bed3">Tối đa 10 ảnh hoặc 1 video (60 giây)</span><button class="pzc-primary" type="submit">ĐĂNG BÀI</button></div></form>
       <div class="pzc-filter">${filters.map(([id,label])=>`<button type="button" data-pzc-filter="${id}" class="${state.filter===id?'active':''}">${label}</button>`).join('')}</div>
       <div id="pzcNewBanner"></div>
       <div id="pzcPosts">${filtered.map(renderPost).join('') || '<div class="pzc-empty">Chưa có bài viết. Hãy là người đầu tiên chia sẻ khoảnh khắc tại Vân Trì! 🎾</div>'}</div>
@@ -127,10 +152,10 @@
     const cat = ({checkin:'📍 Check-in',achievement:'🏆 Thành tích',gathering:'🤝 Giao lưu',moment:'✨ Khoảnh khắc'})[p.category] || '✨ Khoảnh khắc';
     const verified = p.verified_checkin ? '<div><span class="pzc-verified">✓ ĐÃ CHECK-IN TẠI VÂN TRÌ</span></div>' : '';
     const commentRows = state.commentsOpen.has(p.id) ? (p.comments_all || p.comments_preview || []) : (p.comments_preview || []);
-    const preview = commentRows.map(c=>`<div class="pzc-comment" style="display:flex;align-items:flex-start;gap:6px;${c.parent_comment_id?'margin-left:30px':''}">${avatar(c.avatar_url,c.author_name,'24px')} <span style="flex:1"><b>${esc(c.author_name)}:</b> ${esc(c.content)} <button type="button" data-pzc-reply="${esc(p.id)}" data-pzc-parent="${esc(c.id)}" data-pzc-author="${esc(c.author_name)}" style="border:0;background:transparent;color:#2563eb;font-size:10px;padding:2px">Trả lời</button></span></div>`).join('');
+    const preview = commentRows.map(c=>`<div class="pzc-comment" style="display:flex;align-items:flex-start;gap:7px;${c.parent_comment_id?'margin-left:30px':''}">${avatar(c.avatar_url,c.author_name,'28px')} <span style="flex:1"><b>${esc(c.author_name)}:</b> ${commentContentHtml(c.content)} <button type="button" data-pzc-reply="${esc(p.id)}" data-pzc-parent="${esc(c.id)}" data-pzc-author="${esc(c.author_name)}" style="border:0;background:transparent;color:#2563eb;font-size:12px;padding:3px">Trả lời</button></span></div>`).join('');
     const media = mediaHtml(p.media);
     const mine = p.author_profile_id === state.profile?.id;
-    return `<article class="pzc-post" data-pzc-post="${esc(p.id)}"><div class="pzc-post-head">${avatar(author.avatar_url,author.display_name,'40px')}<div class="pzc-post-author"><b>${esc(author.display_name || 'Thành viên')}</b><small>${cat} · ${timeLabel(p.created_at)}</small></div>${mine?'<span style="display:flex;gap:8px"><button type="button" data-pzc-edit="'+esc(p.id)+'" style="border:0;background:transparent;color:#2563eb;font-size:12px">Sửa</button><button type="button" data-pzc-delete="'+esc(p.id)+'" style="border:0;background:transparent;color:#64748b;font-size:12px">Xóa</button></span>':'<button type="button" data-pzc-report="'+esc(p.id)+'" style="border:0;background:transparent;color:#64748b;font-size:12px">Báo cáo</button>'}</div>${verified}<p>${esc(p.content)}</p>${media}<div class="pzc-post-actions"><button type="button" data-pzc-react="${esc(p.id)}" class="${p.my_reaction?'liked':''}">${p.my_reaction==='love'?'❤️':p.my_reaction?'👍':'♡'} Thích · ${Number(p.reaction_count)||0}</button><button type="button" data-pzc-comments="${esc(p.id)}">${state.commentsOpen.has(p.id)?'Ẩn bình luận':'💬 Bình luận'} · ${Number(p.comment_count)||0}</button><button type="button" data-pzc-share="${esc(p.id)}">↗ Chia sẻ</button>${p.category==='checkin'&&!p.verified_checkin?'<span style="margin-left:auto;color:#64748b;font-size:10px">Chia sẻ tự do · Chưa xác thực</span>':''}</div><div class="pzc-comments" data-pzc-comment-area="${esc(p.id)}"><div>${preview}</div><form class="pzc-comment-form" data-pzc-comment-form="${esc(p.id)}"><input type="hidden" name="parent_comment_id" value="${state.replyingTo?.postId===p.id?esc(state.replyingTo.commentId):''}"><input name="content" maxlength="1200" placeholder="${state.replyingTo?.postId===p.id?'Trả lời '+esc(state.replyingTo.authorName):'Viết bình luận…'}" required><button type="submit" style="border:0;background:#0b78c4;color:#fff;border-radius:999px;padding:0 13px;font-size:11px;font-weight:900">GỬI</button></form></div></article>`;
+    return `<article class="pzc-post" data-pzc-post="${esc(p.id)}"><div class="pzc-post-head">${avatar(author.avatar_url,author.display_name,'40px')}<div class="pzc-post-author"><b>${esc(author.display_name || 'Thành viên')}</b><small>${cat} · ${timeLabel(p.created_at)}</small></div>${mine?'<span style="display:flex;gap:8px"><button type="button" data-pzc-edit="'+esc(p.id)+'" style="border:0;background:transparent;color:#2563eb;font-size:12px">Sửa</button><button type="button" data-pzc-delete="'+esc(p.id)+'" style="border:0;background:transparent;color:#64748b;font-size:12px">Xóa</button></span>':'<button type="button" data-pzc-report="'+esc(p.id)+'" style="border:0;background:transparent;color:#64748b;font-size:12px">Báo cáo</button>'}</div>${verified}<p>${esc(p.content)}</p>${media}<div class="pzc-post-actions"><button type="button" data-pzc-comments="${esc(p.id)}">${state.commentsOpen.has(p.id)?'Ẩn bình luận':'💬 Bình luận'} · ${Number(p.comment_count)||0}</button><button type="button" data-pzc-share="${esc(p.id)}">↗ Chia sẻ</button>${p.category==='checkin'&&!p.verified_checkin?'<span style="margin-left:auto;color:#64748b;font-size:11px">Chia sẻ tự do · Chưa xác thực</span>':''}</div><div class="pzc-reactions">${REACTIONS.map(r=>`<button type="button" data-pzc-react="${esc(p.id)}" data-pzc-reaction="${r.id}" class="${(p.my_reaction===r.id||(r.id==='love'&&p.my_reaction==='like'))?'active':''}" aria-pressed="${(p.my_reaction===r.id||(r.id==='love'&&p.my_reaction==='like'))?'true':'false'}">${r.emoji} ${r.label} · ${Number(p.reaction_counts?.[r.id]||0)+(r.id==='love'?(Number(p.reaction_counts?.like)||0):0)}</button>`).join('')}</div><div class="pzc-comments" data-pzc-comment-area="${esc(p.id)}"><div>${preview}</div><form class="pzc-comment-form" data-pzc-comment-form="${esc(p.id)}"><input type="hidden" name="parent_comment_id" value="${state.replyingTo?.postId===p.id?esc(state.replyingTo.commentId):''}"><input name="content" maxlength="1200" placeholder="${state.replyingTo?.postId===p.id?'Trả lời '+esc(state.replyingTo.authorName):'Viết bình luận…'}" required><button type="submit" style="border:0;background:#0b78c4;color:#fff;border-radius:999px;padding:0 15px;font-size:13px;font-weight:900">GỬI</button></form><div class="pzc-comment-tools"><button type="button" class="pzc-sticker-toggle" data-pzc-sticker-toggle="${esc(p.id)}">😊 Gửi nhãn dán</button><div class="pzc-sticker-picker" data-pzc-sticker-picker="${esc(p.id)}" hidden>${state.stickers.slice(0,48).map(x=>`<button type="button" data-pzc-sticker="${esc(x.id)}" data-pzc-sticker-post="${esc(p.id)}" title="${esc(x.label||'Nhãn dán')}"><img src="${esc(x.file)}" alt="${esc(x.label||'Nhãn dán')}" loading="lazy"></button>`).join('')}</div></div></div></article>`;
   }
   async function loadRoomProfiles() {
     try {
@@ -158,10 +183,8 @@
         const row=payload.new&&Object.keys(payload.new).length?payload.new:payload.old;
         const post=state.posts.find(x=>x.id===row?.post_id);
         if(!post || String(row?.profile_id)===String(state.profile?.id))return;
-        if(payload.eventType==='INSERT')post.reaction_count=(post.reaction_count||0)+1;
-        else if(payload.eventType==='DELETE')post.reaction_count=Math.max(0,(post.reaction_count||0)-1);
-        const card=document.querySelector(`[data-pzc-post="${CSS.escape(post.id)}"] [data-pzc-react]`);
-        if(card)card.textContent=`${post.my_reaction==='love'?'❤️':post.my_reaction?'👍':'♡'} Thích · ${post.reaction_count}`;
+        // Counts per reaction are returned by the trusted feed endpoint; refresh one page to avoid stale counts on UPDATEs.
+        refreshTop().catch(e=>console.warn('[PEAKZONE reaction refresh]',e));
       })
       .subscribe();
   }
@@ -237,7 +260,9 @@
     if(target.dataset.pzcFilter){state.filter=target.dataset.pzcFilter;render();return;}
     if(target.hasAttribute('data-pzc-more')){await loadMore();return;}
     if(target.hasAttribute('data-pzc-new')){await refreshTop();return;}
-    if(target.dataset.pzcReact){const post=state.posts.find(p=>p.id===target.dataset.pzcReact);if(!post)return;const old=post.my_reaction;const before=Number(post.reaction_count)||0;const optimistic=old==='like'?null:'like';post.my_reaction=optimistic;post.reaction_count=Math.max(0,before+(old===null?1:old==='like'?-1:0));target.classList.toggle('liked',!!optimistic);target.textContent=`${optimistic?'👍':'♡'} Thích · ${post.reaction_count}`;try{const r=await api('react_toggle',{post_id:post.id,reaction:'like'});post.my_reaction=r.reaction;post.reaction_count=Math.max(0,before+(r.reacted?(old===null?1:old==='like'?0:0):old==='like'?-1:0));target.textContent=`${r.reaction==='love'?'❤️':r.reaction?'👍':'♡'} Thích · ${post.reaction_count}`;}catch(e){post.my_reaction=old;post.reaction_count=before;render();console.warn(e);}return;}
+    if(target.dataset.pzcReact){const post=state.posts.find(p=>p.id===target.dataset.pzcReact);const reaction=target.dataset.pzcReaction;if(!post||!REACTIONS.some(x=>x.id===reaction))return;try{const r=await api('react_toggle',{post_id:post.id,reaction});const before=post.my_reaction;if(before&&post.reaction_counts)post.reaction_counts[before]=Math.max(0,(post.reaction_counts[before]||0)-1);if(r.reaction){post.reaction_counts=post.reaction_counts||{};post.reaction_counts[r.reaction]=(post.reaction_counts[r.reaction]||0)+1;}post.my_reaction=r.reaction;post.reaction_count=Object.values(post.reaction_counts||{}).reduce((a,b)=>a+Number(b||0),0);render();}catch(e){alert('Chưa gửi được cảm xúc: '+e.message);}return;}
+    if(target.dataset.pzcStickerToggle){const picker=document.querySelector(`[data-pzc-sticker-picker="${CSS.escape(target.dataset.pzcStickerToggle)}"]`);if(picker)picker.hidden=!picker.hidden;return;}
+    if(target.dataset.pzcSticker){const postId=target.dataset.pzcStickerPost;const form=document.querySelector(`[data-pzc-comment-form="${CSS.escape(postId)}"]`);const input=form?.elements.content;if(!input)return;input.value=`[[PZ_COMMUNITY_STICKER:${target.dataset.pzcSticker}]]`;input.focus();const picker=document.querySelector(`[data-pzc-sticker-picker="${CSS.escape(postId)}"]`);if(picker)picker.hidden=true;return;}
     if(target.dataset.pzcEdit){const post=state.posts.find(p=>p.id===target.dataset.pzcEdit);if(!post)return;const content=prompt('Chỉnh sửa nội dung bài viết:',post.content||'');if(content===null)return;try{const updated=await api('post_update',{post_id:post.id,content});post.content=updated.post.content;post.updated_at=updated.post.updated_at;render();}catch(e){alert('Chưa sửa được bài viết: '+e.message);}return;}
     if(target.dataset.pzcReport){const postId=target.dataset.pzcReport;const reason=prompt('Lý do báo cáo bài viết? (spam, không phù hợp, thông tin sai, khác)','không phù hợp');if(!reason)return;try{await api('post_report',{post_id:postId,reason:String(reason).slice(0,60)});alert('Đã gửi báo cáo cho quản trị viên.');}catch(e){alert('Chưa gửi được báo cáo: '+e.message);}return;}
     if(target.dataset.pzcReply){state.replyingTo={postId:target.dataset.pzcReply,commentId:target.dataset.pzcParent,authorName:target.dataset.pzcAuthor||'thành viên'};render();const input=document.querySelector(`[data-pzc-comment-form="${CSS.escape(state.replyingTo.postId)}"] input[name="content"]`);input?.focus();return;}
@@ -264,10 +289,10 @@
   }
   async function open() {
     const c=ctx(); if(!c?.token){alert('Bạn cần vào Sảnh chờ hoặc Trà đá Vân Trì trước.');return;}
-    ensureStyles();const root=ensureRoot();root.classList.add('open');state.open=true;state.commentsOpen.clear();state.replyingTo=null;
-    try{await loadFirst();}catch(e){const box=document.getElementById('pzcContent');if(box)box.innerHTML=`<div class="pzc-error">${esc(e.message)}<br><br>Hãy kiểm tra migration 43 và Edge Function pz-community đã được triển khai.</div>`;}
+    ensureStyles();const root=ensureRoot();root.classList.add('open');state.open=true;document.documentElement.classList.add('pzc-modal-open');document.body.classList.add('pzc-modal-open');state.commentsOpen.clear();state.replyingTo=null;
+    try{await loadStickerCatalog();await loadFirst();}catch(e){const box=document.getElementById('pzcContent');if(box)box.innerHTML=`<div class="pzc-error">${esc(e.message)}<br><br>Hãy kiểm tra migration 43 và Edge Function pz-community đã được triển khai.</div>`;}
   }
-  function close(){const root=document.getElementById(ROOT_ID);root?.classList.remove('open');state.open=false;if(state.channel){try{client()?.removeChannel(state.channel);}catch(_){}state.channel=null;}}
+  function close(){const root=document.getElementById(ROOT_ID);root?.classList.remove('open');state.open=false;document.documentElement.classList.remove('pzc-modal-open');document.body.classList.remove('pzc-modal-open');if(state.channel){try{client()?.removeChannel(state.channel);}catch(_){}state.channel=null;}}
   document.addEventListener('change',event=>{
     if(event.target?.id==='pzcAvatarFile'){changeAvatar(event.target.files?.[0]);event.target.value='';}
     if(event.target?.matches('#'+ROOT_ID+' input[name="media"]')){const files=[...(event.target.files||[])];const note=document.querySelector('#'+ROOT_ID+' [data-pzc-file-note]');if(note)note.textContent=files.length?files.map(f=>f.name).join(', ').slice(0,120):'Tối đa 10 ảnh hoặc 1 video (60 giây)';}
