@@ -25,6 +25,7 @@
   let channel = null, tab = 'list', joining = false, blockedSession = '';
   let memberView = 'all', ownerView = 'all';
   let cursor = null, pulling = false, pullAgain = false, noServer = false;
+  let pendingRealtimeEventFloor = null, pendingRealtimeNeedsOverlap = false;
   let lastLobbyRefreshAt = 0, chatSyncTimer = null;
   let chatSending = false, voiceRecorder = null, voiceChunks = [], voiceStream = null;
   let voiceAudioContext = null, voiceProcessor = null, voiceSource = null, voicePcmBuffers = [], voiceFallbackRecording = false;
@@ -544,7 +545,7 @@
     cursor = null;
     connect();
     await refresh();
-    await pull();
+    // The Realtime SUBSCRIBED callback performs the one initial history load.
   }
   async function refresh() {
     if (!me) return;
@@ -786,25 +787,32 @@
   }
   const signal = payload => (me ? post('rtc', payload).catch(fail) : Promise.resolve());
   let pullWarning = '';
+  const INLINE_PUBLIC_CHAT_KINDS = new Set(['text','sticker','reaction','edit','pin','recall','poll_create','poll_vote','poll_close']);
+  function isSafeInlinePublicChatPayload(payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+    const kind = String(payload.kind || 'text');
+    if (!INLINE_PUBLIC_CHAT_KINDS.has(kind) || payload.directTo || payload.imageData || payload.audio || payload.data || payload.videoUrl) return false;
+    try { return JSON.stringify(payload).length <= 14000; } catch (_) { return false; }
+  }
   function publishCommittedChatEvent(result) {
     const eventId = Number(result?.eventId) || 0;
     const raw = result?.payload;
     if (!eventId || !raw || typeof raw !== 'object') {
-      // The updated SQL RPCs are required for event IDs and lossless realtime delivery.
       console.warn('[PeakZone chat realtime] Missing event payload from Supabase RPC; use the updated SQL migrations.');
       return false;
     }
     const payload = Object.assign({}, raw, { eventId });
-    // Do not move the null history cursor: the first pull must still load the full history.
     if (cursor !== null) cursor = Math.max(Number(cursor) || 0, eventId);
     addChat(payload);
-    // The room topic is a public broadcast channel. Send only an event ID, never
-    // message text/media/private recipient data; clients fetch authorized payloads via RPC.
-    // Media chunks are announced only by their *_done event to batch the transfer.
     const kind = String(payload.kind || 'text');
     const isPartialMedia = kind === 'voice_chunk' || kind === 'video_chunk';
     if (channel && !isPartialMedia) {
-      channel.send({ type: 'broadcast', event: 'chat', payload: { eventId } })
+      const signal = { eventId };
+      // Only small group events are broadcast inline. Private messages and media
+      // remain ID-only and are fetched through the authorization-checked RPC.
+      if (isSafeInlinePublicChatPayload(payload)) signal.publicPayload = raw;
+      if (kind === 'voice_done' || kind === 'video_done') signal.mediaBatch = true;
+      channel.send({ type: 'broadcast', event: 'chat', payload: signal })
         .then(result => { if (result && result !== 'ok') console.warn('[PeakZone chat broadcast]', result); })
         .catch(error => console.warn('[PeakZone chat broadcast]', error));
     }
@@ -813,11 +821,17 @@
   function receiveRealtimeChatEvent(signal) {
     const eventId = Number(signal?.eventId) || 0;
     if (!eventId) return;
-    // A delayed commit may have an ID older than the current cursor; move the
-    // catch-up window back so it cannot be skipped.
-    if (cursor !== null && eventId < Number(cursor) - 12) cursor = eventId;
+    const publicPayload = signal?.publicPayload;
+    if (cursor !== null && isSafeInlinePublicChatPayload(publicPayload)) {
+      cursor = Math.max(Number(cursor) || 0, eventId);
+      addChat(Object.assign({}, publicPayload, { eventId }));
+      return;
+    }
+    pendingRealtimeEventFloor = pendingRealtimeEventFloor === null
+      ? eventId : Math.min(Number(pendingRealtimeEventFloor) || eventId, eventId);
+    if (signal?.mediaBatch) pendingRealtimeNeedsOverlap = true;
     if (chatSyncTimer) clearTimeout(chatSyncTimer);
-    chatSyncTimer = setTimeout(() => { chatSyncTimer = null; pull(); }, 180);
+    chatSyncTimer = setTimeout(() => { chatSyncTimer = null; pull(); }, 24);
   }
   function shouldProcessRtc(payload) {
     const sentAt = Date.parse(payload?.sentAt || '');
@@ -843,9 +857,11 @@
       // Always send a real integer. Re-read a small overlap window to avoid
       // missing sequence IDs that commit out of order under concurrent sends.
       const priorCursor = cursor === null ? 0 : Math.max(0, Number(cursor) || 0);
-      // A short overlap still catches most concurrent commits without repeatedly
-      // downloading hundreds of old media payloads on every poll.
-      const afterCursor = cursor === null ? 0 : Math.max(0, priorCursor - 12);
+      const floorAtStart = pendingRealtimeEventFloor;
+      const needsOverlapAtStart = pendingRealtimeNeedsOverlap;
+      const afterCursor = cursor === null ? 0 : (floorAtStart !== null && !needsOverlapAtStart
+        ? Math.max(0, Math.min(priorCursor, Number(floorAtStart) || priorCursor) - 1)
+        : Math.max(0, priorCursor - 12));
       const res = await rpc('pz_room_pull', { p_token: mine, p_after: afterCursor });
       if (!me || me.token !== mine) return;
       if (res?.status !== 'ok') {
@@ -872,6 +888,11 @@
         }
       } finally {
         if (history) loadingChatHistory = false;
+      }
+      const fetchedThrough = Number(res.cursor) || 0;
+      if (pendingRealtimeEventFloor !== null && Number(pendingRealtimeEventFloor) <= fetchedThrough) {
+        pendingRealtimeEventFloor = null;
+        pendingRealtimeNeedsOverlap = false;
       }
       if (history) renderChat();
     } catch (e) {
@@ -1159,6 +1180,7 @@
         : (!!e.__last || activeChatPeer === e.id))
       .sort((a,b) => (b.__last ? chatMillis(b.__last.sentAt) : 0)-(a.__last ? chatMillis(a.__last.sentAt) : 0) || Number(!!b.online)-Number(!!a.online) || String(a.name||'').localeCompare(String(b.name||''),'vi'));
     const groupLast = groupMessages.slice().sort((a,b)=>chatMillis(b.sentAt)-chatMillis(a.sentAt))[0];
+    const threadOpen = !!$('pzlMessenger')?.classList.contains('thread-open');
     const groupActive = activeChatPeer === 'group' ? ' active' : '';
     const groupSub = !groupEntrySeen
       ? 'Chạm để vào phòng chung. Quay lại để xem các cuộc trò chuyện khác.'
@@ -1167,7 +1189,7 @@
     const groupRow = !groupEntrySeen || !isThreadHidden('group', groupLast) || activeChatPeer === 'group'
       ? `<div class="pzl-conversation-line"><button type="button" class="pzl-conversation${groupActive}" data-chat-peer="group"><span class="pzl-conv-avatar group">👥</span><span class="pzl-conv-copy"><b>Trà đá Vân Trì</b><small>${h(groupSub)}</small></span><span class="pzl-conv-meta"><small>${groupLast ? h(chatTimeLabel(groupLast.sentAt)) : ''}</small>${groupUnread ? `<i>${groupUnread}</i>` : ''}</span></button><button type="button" class="pzl-conv-delete" data-chat-delete-thread="group" title="Xóa cuộc trò chuyện" aria-label="Xóa cuộc trò chuyện Trà đá Vân Trì">🗑</button></div>` : '';
     const memberRows = people.map(e => {
-      const last = e.__last || latestByPeer(e.id), count = unreadCount(e.id), active = activeChatPeer === e.id ? ' active' : '';
+      const last = e.__last || latestByPeer(e.id), count = unreadCount(e.id), active = threadOpen && activeChatPeer === e.id ? ' active' : '';
       if (isThreadHidden(e.id, last) && activeChatPeer !== e.id) return '';
       return `<div class="pzl-conversation-line"><button type="button" class="pzl-conversation${active}" data-chat-peer="${h(e.id)}"><span class="pzl-conv-avatar">${h(chatInitial(e.name))}<i class="${chatPeerOnline(e.id)?'online':''}"></i></span><span class="pzl-conv-copy"><b>${h(e.name || 'Thành viên')}</b><small>${h(chatPreview(last))}</small></span><span class="pzl-conv-meta"><small>${last ? h(chatTimeLabel(last.sentAt)) : (chatPeerOnline(e.id)?'Đang online':'')}</small>${count ? `<i>${count>99?'99+':count}</i>` : ''}</span></button><button type="button" class="pzl-conv-delete" data-chat-delete-thread="${h(e.id)}" title="Xóa cuộc trò chuyện" aria-label="Xóa cuộc trò chuyện với ${h(e.name || 'thành viên')}">🗑</button></div>`;
     }).join('');
@@ -1364,6 +1386,26 @@
     }
     const eventId = Number(m.eventId) || 0;
     const messageId = String(m.messageId || '');
+    // Replace an optimistic row in-place when the committed server event arrives.
+    // The clientMessageId is generated locally and persisted by SQL42.
+    const clientMessageId = String(m.clientMessageId || '');
+    if (clientMessageId) {
+      const pending = chats.find(x => x.pending && x.clientMessageId === clientMessageId);
+      if (pending) {
+        const audio = typeof m.audio === 'string' && m.audio.startsWith('data:audio/') && m.audio.length <= 500000 ? m.audio : '';
+        const imageData = typeof m.imageData === 'string' && /^data:image\/(?:webp|jpeg|png);base64,/i.test(m.imageData) && m.imageData.length <= 380000 ? m.imageData : '';
+        Object.assign(pending, {
+          messageId, eventId, sentAt: m.sentAt || pending.sentAt,
+          name: String(m.name || pending.name || 'Khách').slice(0,60),
+          text: String(m.text || '').slice(0,500), audio, imageData,
+          from: m.from || pending.from, directTo: m.directTo || null,
+          replyTo: m.replyTo || pending.replyTo || null,
+          kind: m.kind || pending.kind || 'text', pending: false
+        });
+        refreshChatMessage(pending);
+        return;
+      }
+    }
     // Pull re-reads an overlap window; discard an already-rendered event/message.
     if ((eventId && chats.some(x => Number(x.eventId) === eventId))
       || (messageId && chats.some(x => x.messageId === messageId))) return;
@@ -1553,15 +1595,16 @@
     const quote = m.replyTo ? `<div class="pzl-chat-quote"><b>${h(m.replyTo.name || 'Tin nhắn được trả lời')}</b><small>${h(m.replyTo.text || 'Tin nhắn')}</small></div>` : '';
     const reactions = (m.reactions||[]).reduce((acc,x)=>{acc[x.emoji]=(acc[x.emoji]||0)+1;return acc;},{});
     const reactionHtml = Object.entries(reactions).map(([emoji,count])=>`<span class="pzl-reaction-chip">${h(emoji)} ${count}</span>`).join('');
-    const canRecall = mine && !!m.messageId && !m.recalled;
-    const canEdit = mine && !m.poll && !m.recalled && !m.imageData && !m.audio && !m.audioUrl && !m.videoUrl && !!String(m.text || '').trim() && !isStickerMessage;
+    const canRecall = mine && !m.pending && !!m.messageId && !m.recalled;
+    const canEdit = mine && !m.pending && !m.poll && !m.recalled && !m.imageData && !m.audio && !m.audioUrl && !m.videoUrl && !!String(m.text || '').trim() && !isStickerMessage;
     const favorite = favorites.has(String(m.messageId));
     const readKey = `${m.directTo}|${me.id}`;
     const read = mine && m.directTo && Number(chatReadMarkers.get(readKey)||0)>=Number(m.eventId) ? '<span class="pzl-chat-read">Đã xem</span>' : '';
     const menuKey = String(m.messageId || (m.eventId ? `event-${m.eventId}` : ''));
     const messageMenu = `<div class="pzl-message-actions"><button type="button" data-chat-reply="${h(m.messageId)}" title="Trả lời" aria-label="Trả lời">↩</button><button type="button" data-chat-react-menu="${h(m.messageId)}" title="Thả cảm xúc" aria-label="Thả cảm xúc">☺</button><button type="button" data-chat-more-menu="${h(menuKey)}" title="Thêm thao tác" aria-label="Thêm thao tác">⋯</button></div><div class="pzl-message-more" data-message-more="${h(menuKey)}"${openChatMoreMessage === menuKey ? '' : ' hidden'}>${canEdit?`<button type="button" data-chat-edit="${h(m.messageId)}">✏️ Sửa tin nhắn</button>`:''}<button type="button" data-chat-copy="${h(m.messageId)}">📋 Sao chép</button><button type="button" data-chat-forward="${h(m.messageId)}">↗ Chuyển tiếp</button><button type="button" data-chat-favorite="${h(m.messageId)}">${favorite?'★ Bỏ quan trọng':'☆ Đánh dấu quan trọng'}</button><button type="button" data-chat-pin="${h(m.messageId)}">${m.pinned?'📌 Bỏ ghim':'📌 Ghim tin nhắn'}</button><button type="button" data-chat-delete="${h(m.messageId)}">🗑 Xóa ở phía tôi</button>${canRecall?`<button type="button" class="danger" data-chat-recall="${h(m.messageId)}">↶ Thu hồi với mọi người</button>`:''}</div><div class="pzl-reaction-menu" data-reaction-menu="${h(m.messageId)}" hidden>${['👍','❤️','😂','😮','😢','👏'].map(e=>`<button type="button" data-chat-reaction="${e}" data-message-id="${h(m.messageId)}" aria-label="Thả ${e}">${e}</button>`).join('')}</div>`;
     const markers = `${m.edited ? '<small class="pzl-chat-edited">· đã sửa</small>' : ''}${m.pinned ? '<small class="pzl-chat-pinned">📌 Đã ghim</small>' : ''}${favorite ? '<small class="pzl-chat-favorite">⭐ Quan trọng</small>' : ''}`;
-    return `<article class="pzl-chat-row${ownClass}" data-chat-message-id="${h(m.messageId || '')}">${!mine ? `<div class="pzl-chat-avatar" aria-hidden="true">${h(chatInitial(m.name))}</div>` : ''}<div class="pzl-chat-body">${!mine ? `<div class="pzl-chat-sender">${h(m.name)}</div>` : ''}<div class="pzl-chat-bubble">${quote}${body}${markers}<div class="pzl-chat-time">${h(chatTimeLabel(m.sentAt))} ${read}</div></div>${reactionHtml ? `<div class="pzl-message-reactions">${reactionHtml}</div>` : ''}${messageMenu}</div></article>`;
+    const sendState = m.pending ? '<span class="pzl-chat-pending">· Đang gửi…</span>' : '';
+    return `<article class="pzl-chat-row${ownClass}" data-chat-message-id="${h(m.messageId || '')}" data-chat-client-id="${h(m.clientMessageId || '')}">${!mine ? `<div class="pzl-chat-avatar" aria-hidden="true">${h(chatInitial(m.name))}</div>` : ''}<div class="pzl-chat-body">${!mine ? `<div class="pzl-chat-sender">${h(m.name)}</div>` : ''}<div class="pzl-chat-bubble">${quote}${body}${markers}<div class="pzl-chat-time">${h(chatTimeLabel(m.sentAt))} ${sendState} ${read}</div></div>${reactionHtml ? `<div class="pzl-message-reactions">${reactionHtml}</div>` : ''}${messageMenu}</div></article>`;
   }
   function chatMessageInActiveThread(m) {
     if (activeChatPeer === 'group') return !m.directTo;
@@ -1593,7 +1636,8 @@
     if (!box) { renderConversations(); return; }
     if (!chatMessageInActiveThread(m)) { renderChat(); return; }
     const row = [...box.querySelectorAll('.pzl-chat-row[data-chat-message-id]')]
-      .find(el => el.dataset.chatMessageId === String(m.messageId || ''));
+      .find(el => (m.messageId && el.dataset.chatMessageId === String(m.messageId))
+        || (m.clientMessageId && el.dataset.chatClientId === String(m.clientMessageId)));
     if (!row) { renderChat(); return; }
     const oldTop = box.scrollTop;
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 64;
@@ -1667,10 +1711,20 @@
   async function reactToChatMessage(messageId, emoji) {
     const target = chats.find(x => x.messageId === messageId);
     if (!target || !me || imMuted()) return;
+    const prior = (target.reactions || []).filter(item => String(item.from) === String(me.id));
+    // Optimistic reaction: show the chosen emoji immediately without waiting for RPC.
+    target.reactions = (target.reactions || []).filter(item => String(item.from) !== String(me.id));
+    target.reactions.push({ from: me.id, emoji });
+    refreshChatMessage(target);
     try {
       const result = await post('chat', { kind:'reaction', targetMessageId:messageId, emoji });
-      if (!result) toast('Chưa gửi được cảm xúc.', 'error');
-    } catch (e) { toast(e?.message || 'Chưa gửi được cảm xúc.', 'error'); }
+      if (!result) throw new Error('Chưa gửi được cảm xúc.');
+    } catch (e) {
+      target.reactions = (target.reactions || []).filter(item => String(item.from) !== String(me.id));
+      target.reactions.push(...prior);
+      refreshChatMessage(target);
+      toast(e?.message || 'Chưa gửi được cảm xúc.', 'error');
+    }
   }
   function setChatReply(messageId) {
     const msg = chats.find(x => x.messageId === messageId);
@@ -2072,6 +2126,31 @@
     finally { if (pick) pick.disabled = imMuted(); const input = $('pzlImageFile'); if (input) input.value = ''; }
   }
 
+  function addOptimisticChatMessage(payload, recipient, reply, clientMessageId) {
+    const kind = payload.kind || 'text';
+    const hasText = typeof payload.text === 'string' && payload.text.trim();
+    const hasImage = typeof payload.imageData === 'string' && payload.imageData.startsWith('data:image/');
+    if (!hasText && !hasImage) return null;
+    const message = {
+      messageId: `pending-${clientMessageId}`, clientMessageId, eventId: 0,
+      sentAt: new Date().toISOString(), name: myName(), from: me.id,
+      directTo: recipient && recipient !== 'group' ? recipient : null,
+      replyTo: reply ? { name: reply.name || 'Tin nhắn được trả lời', text: reply.text || 'Tin nhắn' } : null,
+      kind, text: String(payload.text || '').slice(0,500),
+      imageData: hasImage ? payload.imageData : '', pending: true, reactions: []
+    };
+    chats.push(message);
+    appendChatMessage(message);
+    return message;
+  }
+  function removeOptimisticChatMessage(clientMessageId) {
+    const index = chats.findIndex(m => m.pending && m.clientMessageId === clientMessageId);
+    if (index >= 0) chats.splice(index, 1);
+    const row = $('pzlLog')?.querySelector(`[data-chat-client-id="${CSS.escape(clientMessageId)}"]`);
+    row?.remove();
+    if (!$('pzlLog')?.querySelector('.pzl-chat-row')) renderChat();
+    renderConversations();
+  }
   async function sendChatPayload(payload, recipient=activeChatPeer, reply=replyDraft) {
     if (chatSending || !me || imMuted()) return false;
     chatSending = true;
@@ -2079,10 +2158,18 @@
     if (sendBtn) sendBtn.disabled = true;
     if (voiceBtn) voiceBtn.disabled = true;
     if (imageBtn) imageBtn.disabled = true;
+    const clientMessageId = `cm_${window.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2,10)}`}`;
+    const outgoing = chatEnvelope(payload, recipient, reply);
+    outgoing.clientMessageId = clientMessageId;
+    const optimistic = addOptimisticChatMessage(outgoing, recipient, reply, clientMessageId);
     try {
-      const ok = await post('chat', chatEnvelope(payload, recipient, reply));
+      const ok = await post('chat', outgoing);
+      if (!ok && optimistic) removeOptimisticChatMessage(clientMessageId);
       if (ok) { if (reply?.messageId && replyDraft?.messageId===reply.messageId) { replyDraft=null; renderReplyPreview(); } }
       return ok;
+    } catch (error) {
+      if (optimistic) removeOptimisticChatMessage(clientMessageId);
+      throw error;
     } finally {
       chatSending = false;
       if (sendBtn) sendBtn.disabled = imMuted();
@@ -3276,7 +3363,7 @@
     if (!liveKitRoom) return;
     const displayMedia = navigator.mediaDevices?.getDisplayMedia;
     if (typeof displayMedia !== 'function') {
-      const mobile = !!(window.matchMedia && window.matchMedia('(max-width: 700px)').matches);
+      const mobile = !!(window.matchMedia && window.matchMedia('(max-width: 1024px)').matches);
       toast(mobile
         ? 'Trình duyệt trên điện thoại này chưa hỗ trợ chia sẻ màn hình trong website. Hãy thử Safari/iOS hoặc trình duyệt mới có hỗ trợ Screen Capture; một số bản Chrome Android không hỗ trợ tính năng này.'
         : 'Trình duyệt này chưa hỗ trợ chia sẻ màn hình. Hãy cập nhật Chrome, Edge hoặc Firefox và mở website bằng HTTPS.', 'warning');
@@ -3410,9 +3497,11 @@
   function syncChatMobileShell() {
     const root = $('pzl');
     if (!root) return;
-    const mobile = !!(window.matchMedia && window.matchMedia('(max-width: 700px)').matches);
+    const mobile = !!(window.matchMedia && window.matchMedia('(max-width: 1024px)').matches);
     root.classList.toggle('chat-mobile-mode', tab === 'chat' && mobile);
   }
+  window.addEventListener('resize', syncChatMobileShell, { passive: true });
+  window.addEventListener('orientationchange', syncChatMobileShell, { passive: true });
   function show(t) {
     tab = t; pick = -1;
     $('pzl')?.classList.toggle('pzl-call-mode', t === 'call');
@@ -3424,11 +3513,12 @@
     document.querySelectorAll('#pzl nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === navTab));
     $('pzlTab-' + navTab)?.classList.remove('new');
     if (t === 'chat') {
-      const mobile = !!(window.matchMedia && window.matchMedia('(max-width: 700px)').matches);
       const messenger = $('pzlMessenger');
-      // Zalo-style mobile entry: show the conversation list first; selecting a row opens the thread.
-      if (mobile) messenger?.classList.remove('thread-open');
-      else messenger?.classList.add('thread-open');
+      // Every entry starts on the conversation list. Never auto-open the group
+      // thread; a message pane appears only after the user taps a conversation.
+      messenger?.classList.remove('thread-open');
+      activeChatPeer = 'group';
+      replyDraft = null;
     } else {
       $('pzlMessenger')?.classList.remove('thread-open');
     }
@@ -3726,7 +3816,7 @@
 @media(max-width:640px){#pzl #pzlPane-chat{border-radius:12px}#pzlLog{padding:10px 8px}#pzl .pzl-chat-body{max-width:86%}#pzl .pzl-chat-header{padding:9px 10px}#pzl .pzl-poll-create-btn{padding:6px 8px;font-size:15px}#pzl .pzl-poll-create-btn span{display:none}#pzlPollComposer .pzl-poll-dialog{padding:15px;border-radius:15px}}
 
 /* Stable mobile chat sizing: prevent iOS focus auto-zoom and layout jumps. */
-@media(max-width:700px){
+@media(max-width:1024px){
  #pzl.chat-mobile-mode #pzlPane-chat input,
  #pzl.chat-mobile-mode #pzlPane-chat textarea,
  #pzl.chat-mobile-mode #pzlPane-chat select{font-size:16px!important;max-width:100%;}
@@ -3820,6 +3910,11 @@
 /* Zalo-inspired 1:1 + group messenger */
 #pzl #pzlPane-chat{height:min(74dvh,760px);min-height:420px;padding:0!important;overflow:hidden}
 #pzl .pzl-messenger{display:flex;width:100%;height:100%;min-height:0;background:#eaf1f7;border:1px solid #d6e1eb;border-radius:16px;overflow:hidden}
+/* Before a conversation is selected, show the conversation directory as the full view. */
+@media(min-width:1025px){
+ #pzl .pzl-messenger:not(.thread-open) .pzl-conversations{width:100%;flex:1 1 100%;border-right:0;}
+ #pzl .pzl-messenger:not(.thread-open) .pzl-chat-main{display:none!important;}
+}
 #pzl .pzl-conversations{width:290px;flex:0 0 290px;min-width:0;background:#fff;border-right:1px solid #dbe4ec;display:flex;flex-direction:column;min-height:0}
 #pzl .pzl-conv-head{display:flex;align-items:center;justify-content:space-between;padding:16px 15px 11px;color:#17344d}
 #pzl .pzl-conv-head b{display:block;font-size:18px;font-weight:900}
@@ -3913,7 +4008,7 @@
 #pzl .pzl-sticker-emoji-grid button{width:42px;min-height:42px!important;padding:3px!important;background:#f4f8fc!important;color:#1f3850!important;border:1px solid #e1e9ef!important;border-radius:12px!important;font-size:25px!important}
 #pzl #pzlForm{min-height:60px;gap:7px;padding:9px 10px calc(9px + env(safe-area-inset-bottom,0px))}
 #pzl .pzl-chat-tool,#pzl .pzl-chat-send{width:38px;min-width:38px;height:38px;min-height:38px;font-size:18px!important}
-@media(max-width:700px){
+@media(max-width:1024px){
  #pzl #pzlPane-chat{height:calc(100dvh - 205px);min-height:360px;border-radius:12px}
  #pzl .pzl-conversations{width:100%;flex:1 1 100%;border-right:0}
  #pzl .pzl-chat-main{width:100%;flex:1 1 100%}
@@ -3935,7 +4030,7 @@
 /* Zalo-like full-screen mobile chat shell: list first, conversation second. */
 #pzl .pzl-chat-exit{display:none;width:38px;min-width:38px!important;height:38px;min-height:38px!important;padding:0!important;border-radius:50%!important;background:#eef5fb!important;color:#175781!important;font-size:27px!important;line-height:1}
 #pzl .pzl-conv-heading{min-width:0;flex:1}
-@media(max-width:700px){
+@media(max-width:1024px){
  #pzl.chat-mobile-mode{overflow:hidden;height:100dvh;min-height:100dvh;overscroll-behavior:none}
  #pzl.chat-mobile-mode>header,
  #pzl.chat-mobile-mode>#pzlLobbyStatus,
@@ -4012,7 +4107,7 @@
 #pzl .pzl-composer-more-menu[hidden]{display:none!important}
 #pzl .pzl-composer-more-menu button{display:flex;align-items:center;gap:10px;width:100%;min-height:42px;padding:8px 10px!important;border:0!important;border-radius:9px!important;background:#f5f8fb!important;color:#1b3c56!important;text-align:left;font-size:13px!important;font-weight:800}
 #pzl .pzl-composer-more-menu button:active{background:#e6f2fb!important}
-@media(max-width:700px){
+@media(max-width:1024px){
  #pzl.chat-mobile-mode #pzlForm.pzl-chat-composer{gap:5px;padding:7px 7px calc(7px + env(safe-area-inset-bottom,0px))}
  #pzl.chat-mobile-mode #pzlForm .pzl-chat-input-wrap{flex:1 1 auto;width:0;min-width:0}
  #pzl.chat-mobile-mode #pzlForm .pzl-chat-input-wrap input#pzlText{width:100%;height:42px;min-height:42px;padding:9px 44px 9px 12px!important;font-size:14px!important}
@@ -4027,16 +4122,26 @@
 /* Final stability layer: keep the chat identity and composer fixed while only messages scroll. */
 #pzl #pzlPane-chat{min-height:0;overflow:hidden;}
 #pzl #pzlPane-chat .pzl-messenger{height:100%;min-height:0;overflow:hidden;}
+/* One-pane mobile/tablet chat: never show the directory and a conversation side-by-side. */
+#pzl.chat-mobile-mode #pzlPane-chat .pzl-messenger{display:flex!important;width:100%!important;height:100%!important;min-height:0!important;overflow:hidden!important}
+#pzl.chat-mobile-mode #pzlPane-chat .pzl-messenger:not(.thread-open) .pzl-conversations{display:flex!important;width:100%!important;min-width:0!important;flex:1 1 100%!important;border-right:0!important}
+#pzl.chat-mobile-mode #pzlPane-chat .pzl-messenger:not(.thread-open) .pzl-chat-main{display:none!important}
+#pzl.chat-mobile-mode #pzlPane-chat .pzl-messenger.thread-open .pzl-conversations{display:none!important}
+#pzl.chat-mobile-mode #pzlPane-chat .pzl-messenger.thread-open .pzl-chat-main{display:flex!important;width:100%!important;min-width:0!important;flex:1 1 100%!important}
+#pzl.chat-mobile-mode #pzlPane-chat .pzl-conversations{min-width:0!important;max-width:none!important}
+
 #pzl #pzlPane-chat .pzl-chat-main{display:flex;flex-direction:column;min-height:0;height:100%;overflow:hidden;}
 #pzl #pzlPane-chat .pzl-chat-header{position:relative;z-index:6;flex:0 0 auto;min-height:62px;overflow:hidden;background:#fff;}
 #pzl #pzlPane-chat .pzl-message-search{position:relative;z-index:5;flex:0 0 auto;background:#fff;}
 #pzl #pzlPane-chat #pzlLog{flex:1 1 auto;min-height:0;height:auto;max-height:none;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-anchor:none;-webkit-overflow-scrolling:touch;}
+#pzl #pzlLog .pzl-chat-pending{color:#64748b;font-size:10px;font-style:italic;}
+#pzl #pzlLog[data-pz-pull-refreshing='1']::before,#pzl #pzlChatConversations[data-pz-pull-refreshing='1']::before{content:'Đang đồng bộ tin nhắn…';position:sticky;top:0;z-index:2;display:block;width:max-content;max-width:100%;margin:0 auto 8px;padding:5px 12px;border-radius:16px;background:#dbeafe;color:#1d4ed8;font-size:11px;font-weight:700;box-shadow:0 2px 8px #0f172a18;}
 #pzl #pzlPane-chat #pzlReplyPreview,#pzl #pzlPane-chat #pzlVoicePreview{flex:0 0 auto;max-height:22dvh;overflow:auto;}
 #pzl #pzlPane-chat #pzlForm{position:relative;z-index:7;flex:0 0 auto;display:flex;align-items:center;flex-wrap:nowrap;overflow:visible;background:#fff;}
 #pzl #pzlPane-chat #pzlForm .pzl-chat-send{display:grid!important;place-items:center!important;align-content:center!important;justify-content:center!important;box-sizing:border-box!important;padding:0!important;line-height:0!important;flex:0 0 46px!important;}
 #pzl #pzlPane-chat #pzlForm .pzl-chat-send svg{display:block!important;width:21px!important;height:21px!important;margin:0!important;transform:none!important;flex:none!important;}
 #pzl #pzlPane-chat #pzlForm .pzl-chat-send svg path{vector-effect:non-scaling-stroke;}
-@media(max-width:700px){
+@media(max-width:1024px){
  #pzl.chat-mobile-mode #pzlPane-chat{height:100%!important;max-height:100%!important;min-height:0!important;}
  #pzl.chat-mobile-mode #pzlPane-chat .pzl-chat-main{height:100%!important;min-height:0!important;}
  #pzl.chat-mobile-mode #pzlPane-chat .pzl-chat-header{position:sticky;top:0;min-height:62px;}
@@ -4177,7 +4282,14 @@
         else show('list');
       }
       else if (d.chatDeleteThread !== undefined) { ev.preventDefault(); ev.stopPropagation(); deleteChatThreadLocal(d.chatDeleteThread); }
-      else if (d.chatBack !== undefined) { if (el.classList.contains('pzl-chat-floating-shell')) showFloatingConversationList(); else $('pzlMessenger')?.classList.remove('thread-open'); }
+      else if (d.chatBack !== undefined) {
+        if (el.classList.contains('pzl-chat-floating-shell')) showFloatingConversationList();
+        else {
+          $('pzlMessenger')?.classList.remove('thread-open');
+          activeChatPeer = 'group'; replyDraft = null;
+          renderConversations();
+        }
+      }
       else if (d.chatReply) setChatReply(d.chatReply);
       else if (d.chatMoreMenu !== undefined) {
         ev.preventDefault();
@@ -4256,6 +4368,31 @@
     }, true);
     $('pzlChatSearch').addEventListener('input', ev => { chatSearch=ev.target.value||''; renderConversations(); });
     $('pzlMessageSearch').addEventListener('input', ev => { messageSearch=ev.target.value||''; renderChat(); });
+    let manualChatPullBusy = false;
+    // A deliberate pull-down can sync either the conversation directory or an open thread.
+    // Realtime remains the normal live-update path; this is only a manual catch-up gesture.
+    for (const pullTarget of [$('pzlChatConversations'), $('pzlLog')]) {
+      if (!pullTarget || pullTarget.dataset.pzPullRefreshBound) continue;
+      pullTarget.dataset.pzPullRefreshBound = '1';
+      let pullStartY = 0, pullArmed = false;
+      pullTarget.addEventListener('touchstart', event => {
+        if (pullTarget.scrollTop <= 1 && event.touches?.length === 1) {
+          pullStartY = event.touches[0].clientY;
+          pullArmed = true;
+        } else pullArmed = false;
+      }, { passive: true });
+      pullTarget.addEventListener('touchend', async event => {
+        if (!pullArmed || manualChatPullBusy || pullTarget.scrollTop > 1) { pullArmed = false; return; }
+        const endY = event.changedTouches?.[0]?.clientY || 0;
+        const distance = endY - pullStartY;
+        pullArmed = false;
+        if (distance < 72 || !me || !sbClient) return;
+        manualChatPullBusy = true;
+        pullTarget.dataset.pzPullRefreshing = '1';
+        try { await pull(); }
+        finally { delete pullTarget.dataset.pzPullRefreshing; manualChatPullBusy = false; }
+      }, { passive: true });
+    }
     $('pzlForm').addEventListener('submit', async ev => {
       ev.preventDefault();
       const input = $('pzlText'), text = input.value.trim(); if (!text || !me || chatSending) return;
@@ -4643,7 +4780,7 @@
     #pzl.pzl-chat-floating-shell.pzl-chat-floating-list .pzl-chat-back{display:none!important}
     #pzl.pzl-chat-floating-shell #pzlChatFloatingClose{display:grid!important}
     #pzl.pzl-chat-floating-shell #pzlLog{min-height:0!important}
-    @media(max-width:700px){
+    @media(max-width:1024px){
       #pzlChatFab{width:44px!important;height:44px!important;min-width:44px!important;min-height:44px!important;right:max(9px,env(safe-area-inset-right,0px))!important;bottom:calc(10px + env(safe-area-inset-bottom,0px))!important;opacity:.4!important}
       #pzlChatFab:hover,#pzlChatFab:focus-visible,#pzlChatFab:active{opacity:.86!important}
       #pzlChatHeadsTray{display:none!important}
@@ -4654,7 +4791,7 @@
       #pzl.pzl-chat-floating-shell.chat-mobile-mode #pzlPane-chat{border-radius:18px!important}
       #pzl.pzl-chat-floating-shell.chat-mobile-mode .pzl-chat-header{padding-top:calc(8px + env(safe-area-inset-top,0px))!important}
     }
-    @media(min-width:701px){#pzl.pzl-chat-floating-shell .pzl-chat-header{padding-right:10px}}
+    @media(min-width:1025px){#pzl.pzl-chat-floating-shell .pzl-chat-header{padding-right:10px}}
   `;
   document.head.appendChild(chatFabStyle);
   const fabBadge = document.createElement('span'); fabBadge.className = 'pzl-chat-fab-badge'; fabBadge.hidden = true; fabBadge.textContent = '0'; chatFab.appendChild(fabBadge);
@@ -4838,7 +4975,7 @@
     if (document.hidden) return;
     syncChatFabVisibility();
     if (!me || !sbClient) return;
-    pull();
+    // Chat catch-up is driven by Realtime resubscription or an intentional pull-down gesture.
     if (session?.role === 'guest') guestTick().catch(fail);
     else if (session?.role === 'admin' && me.isOwnerLounge) ownerLoungeTick().catch(fail);
   };
