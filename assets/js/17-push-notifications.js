@@ -48,10 +48,21 @@
   }
   async function pzEnablePush(){
     try{
-      await subscribeForRole('guest');
-      $('pzGuestPushCard')?.classList.add('hidden');
-      const status=$('pzPushGuestStatus');if(status)status.textContent='✅ Điện thoại này đã đăng ký nhận lời mời ra sân.';
-      alert('Đã bật nhận thông báo từ sân!');
+      const native=!!(window.Capacitor&&(window.Capacitor.isNativePlatform?.()||['ios','android'].includes(window.Capacitor.getPlatform?.())));
+      if(native){
+        if(typeof window.pzRequestNativeCallNotifications!=='function')throw new Error('Chưa tải được module thông báo cuộc gọi native.');
+        const permission=await window.pzRequestNativeCallNotifications();
+        const linked=!!permission?.registration?.registered;
+        if(linked){try{localStorage.setItem('pz_native_call_notifications_enabled','1');}catch(_){}}
+        $('pzGuestPushCard')?.classList.add('hidden');
+        const status=$('pzPushGuestStatus');if(status)status.textContent=linked?'✅ Thiết bị đã liên kết nhận cuộc gọi PEAKZONE.':'✅ Đã cấp quyền. Vào Sảnh chờ hoặc Trà đá Vân Trì một lần để liên kết thiết bị nhận cuộc gọi.';
+        alert(linked?'Đã bật và liên kết thông báo cuộc gọi PEAKZONE!':'Đã cấp quyền thông báo. Hãy vào Sảnh chờ hoặc Trà đá Vân Trì để hoàn tất liên kết thiết bị.');
+      }else{
+        await subscribeForRole('guest');
+        $('pzGuestPushCard')?.classList.add('hidden');
+        const status=$('pzPushGuestStatus');if(status)status.textContent='✅ Điện thoại này đã đăng ký nhận lời mời ra sân và cuộc gọi.';
+        alert('Đã bật thông báo PEAKZONE trên thiết bị này!');
+      }
     }catch(e){console.error('[PeakZone Push guest]',e);alert('Chưa đăng ký được: '+(e.message||e));}
   }
   async function pzEnableAdminPush(){
@@ -67,7 +78,19 @@
       catch(e){console.warn('[PeakZone Push order notification]',e);if(attempt<2)await new Promise(r=>setTimeout(r,[2500,7000][attempt]));}
     }
   };
-  function injectGuest(){if(!isGuest())return;const home=$('guestHomeCard');if(!home||$('pzGuestPushCard'))return;let on=false;try{on=window.Notification?.permission==='granted'&&localStorage.getItem('pz_push_on')===String(phone());}catch(e){}if(on)return;const card=document.createElement('section');card.id='pzGuestPushCard';card.className='rounded-2xl border border-cyan-400/30 bg-slate-900/90 p-4 space-y-2';card.innerHTML='<div class="font-extrabold text-white">🔔 Nhận lời mời ra sân</div><p class="text-xs text-slate-300">Bật một lần để nhận lời mời chơi và thông báo từ chủ sân.</p><button type="button" onclick="pzEnablePush()" class="pz-btn-lime px-4 py-2 rounded-xl text-sm font-bold">BẬT THÔNG BÁO</button><p id="pzPushGuestStatus" class="text-xs text-slate-400">Bạn cần cho phép thông báo khi trình duyệt hỏi.</p><p class="text-[11px] text-slate-400">iPhone/iPad: thêm website vào Màn hình chính và mở từ biểu tượng app trước khi bật.</p>';home.insertBefore(card,home.firstChild);}
+  // Web Push fallback for direct calls when the recipient is not recently online.
+  // The Edge Function validates the caller lobby token and resolves the recipient itself.
+  window.pzSendCallPush=async function(call){
+    const ctx=window.PZLobbyCommunityContext?.();
+    if(!ctx?.token||!call?.toMemberId||!call?.callId)return {ok:false,skipped:true};
+    return api({action:'call_invite',court_code:ctx.court,p_token:ctx.token,target_member_id:String(call.toMemberId),call_id:String(call.callId),video:!!call.video,force_web:true},SUPABASE_KEY);
+  };
+  window.pzCancelCallPush=async function(call){
+    const ctx=window.PZLobbyCommunityContext?.();
+    if(!ctx?.token||!call?.toMemberId||!call?.callId)return {ok:false,skipped:true};
+    return api({action:'call_cancel',court_code:ctx.court,p_token:ctx.token,target_member_id:String(call.toMemberId),call_id:String(call.callId)},SUPABASE_KEY);
+  };
+  function injectGuest(){if(!isGuest())return;const home=$('guestHomeCard');if(!home||$('pzGuestPushCard'))return;let on=false;try{on=(window.Capacitor?.isNativePlatform?.()&&(localStorage.getItem('pz_native_call_notifications_enabled')==='1'||localStorage.getItem('pz_native_call_notifications_permission')==='1'))||(window.Notification?.permission==='granted'&&localStorage.getItem('pz_push_on')===String(phone()));}catch(e){}if(on)return;const card=document.createElement('section');card.id='pzGuestPushCard';card.className='rounded-2xl border border-cyan-400/30 bg-slate-900/90 p-4 space-y-2';card.innerHTML='<div class="font-extrabold text-white">🔔 Nhận cuộc gọi và lời mời ra sân</div><p class="text-xs text-slate-300">Bật một lần để nhận cuộc gọi khi offline, lời mời chơi và thông báo từ sân.</p><button type="button" onclick="pzEnablePush()" class="pz-btn-lime px-4 py-2 rounded-xl text-sm font-bold">BẬT THÔNG BÁO</button><p id="pzPushGuestStatus" class="text-xs text-slate-400">Bạn cần cho phép thông báo khi trình duyệt hỏi.</p><p class="text-[11px] text-slate-400">iPhone/iPad: thêm website vào Màn hình chính và mở từ biểu tượng app trước khi bật.</p>';home.insertBefore(card,home.firstChild);}
   async function pzCreatePushSession(email,pin){const r=await fetch(SUPABASE_URL+'/functions/v1/'+PZ_PUSH_FUNCTION,{method:'POST',headers:{'Content-Type':'application/json','apikey':SUPABASE_KEY,'Authorization':'Bearer '+SUPABASE_KEY},body:JSON.stringify({action:'issue_session',court_code:courtCode(),email,pin})});const d=await r.json().catch(()=>({}));if(!r.ok||!d.token)throw new Error(d.error||'Không xác minh được phiên chủ sân.');sessionStorage.setItem('pz_push_owner_session',d.token);return true;}
   window.pzCreatePushSession=pzCreatePushSession;
   // Used by owner-only features (e.g. guest session management). The Edge Function

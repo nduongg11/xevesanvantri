@@ -2,7 +2,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 import webpush from 'npm:web-push@3.6.7';
 
 const corsHeaders = {
-  'Access-Control-Allow-Origin': 'https://xevevantri.netlify.app',
+  'Access-Control-Allow-Origin': 'https://xevesanvantri.netlify.app',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-pz-cron-secret',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
@@ -32,11 +32,11 @@ async function saveSubscription(db: any, courtCode: string, input: any, role: 'g
   return json({ ok: true });
 }
 
-async function pushTo(db: any, subs: any[], message: Record<string, string>) {
+async function pushTo(db: any, subs: any[], message: Record<string, string>, options: Record<string, unknown> = {}) {
   let sent = 0, failed = 0, removed = 0;
   await Promise.all(subs.map(async (sub: any) => {
     try {
-      await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify(message));
+      await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify(message), options as any);
       sent++;
     } catch (err) {
       failed++;
@@ -114,7 +114,7 @@ async function handle(req: Request): Promise<Response> {
         if (subError) continue;
         const selected = new Set((schedule.selected_phones || []).map((v: string) => String(v).replace(/\D/g, '')));
         const targets = (subs || []).filter((sub: any) => schedule.audience !== 'selected' || selected.has(String(sub.player_phone || '').replace(/\D/g, '')));
-        webpush.setVapidDetails('https://xevevantri.netlify.app', vapidPublicKey, vapidPrivateKey);
+        webpush.setVapidDetails('https://xevesanvantri.netlify.app', vapidPublicKey, vapidPrivateKey);
         let sent = 0;
         await Promise.all(targets.map(async (sub: any) => {
           try { await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify({ title: schedule.title, body: schedule.body, url: schedule.url || '/' })); sent++; }
@@ -130,6 +130,142 @@ async function handle(req: Request): Promise<Response> {
     const { data: stateRow, error: stateError } = await db.from('peakzone_state').select('data').eq('court_code', courtCode).maybeSingle();
     if (stateError || !stateRow?.data) return json({ error: 'Không xác minh được cấu hình chủ sân trên máy chủ.' }, 403);
     const settings = (stateRow.data as Record<string, any>)?.settings || {};
+
+    // A PWA opened from a Web Push deep link must revalidate the invite before
+    // showing an accept/reject prompt. No caller or room data is trusted from URL params.
+    if (action === 'call_lookup') {
+      const recipientToken = String(input.p_token || ''), callId = String(input.call_id || '');
+      if (!recipientToken || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(callId)) return json({ error: 'Mã cuộc gọi không hợp lệ.' }, 400);
+      const recipientHash = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(recipientToken))));
+      const { data: recipient, error: recipientError } = await db.from('pz_lobby_members')
+        .select('id,session_id,court_code,room_code,display_name,token_hash,left_at')
+        .eq('token_hash', recipientHash).eq('court_code', courtCode).is('left_at', null)
+        .gt('last_seen', new Date(Date.now() - 3 * 60 * 1000).toISOString()).maybeSingle();
+      if (recipientError || !recipient) return json({ error: 'Phiên người nhận đã hết hạn. Hãy vào lại Sảnh giao lưu.' }, 401);
+      const { data: recipientSession } = await db.from('guest_sessions').select('id,court_code,room_code,status,expires_at')
+        .eq('id', recipient.session_id).eq('status','active').gt('expires_at',new Date().toISOString()).maybeSingle();
+      if (!recipientSession || recipientSession.court_code !== recipient.court_code || recipientSession.room_code !== recipient.room_code) return json({ error: 'Phiên người nhận không còn hiệu lực.' }, 401);
+      const { data: invite, error: inviteError } = await db.from('pz_call_push_invites').select('call_id,court_code,room_code,caller_member_id,recipient_member_id,expires_at,call_video,status')
+        .eq('call_id',callId).eq('court_code',recipient.court_code).eq('room_code',recipient.room_code)
+        .eq('recipient_member_id',recipient.id).eq('status','sent').gt('expires_at',new Date().toISOString()).maybeSingle();
+      if (inviteError) return json({ error: 'Không kiểm tra được lời mời cuộc gọi.' }, 500);
+      if (!invite) return json({ error: 'Cuộc gọi đã kết thúc hoặc hết thời gian chờ.' }, 410);
+      const { data: caller } = await db.from('pz_lobby_members').select('id,display_name,session_id')
+        .eq('id',invite.caller_member_id).eq('court_code',recipient.court_code).eq('room_code',recipient.room_code).is('left_at',null).maybeSingle();
+      if (!caller || caller.id === recipient.id) return json({ error: 'Người gọi không còn trong sảnh.' }, 410);
+      const { data: callerSession } = await db.from('guest_sessions').select('phone_hash,court_code,room_code').eq('id',caller.session_id).eq('status','active').gt('expires_at',new Date().toISOString()).maybeSingle();
+      if (!callerSession || callerSession.court_code !== recipient.court_code || callerSession.room_code !== recipient.room_code) return json({ error:'Phiên người gọi không còn hiệu lực.' },410);
+      let callerAvatar = '';
+      if (callerSession?.phone_hash) {
+        const { data: profile } = await db.from('pz_community_profiles').select('avatar_path').eq('court_code',recipient.court_code).eq('phone_hash',callerSession.phone_hash).maybeSingle();
+        if (profile?.avatar_path) callerAvatar = `${supabaseUrl}/storage/v1/object/public/pz-community/${profile.avatar_path}`;
+      }
+      return json({ ok:true, call:{ call_id:callId, caller_member_id:caller.id, caller_name:String(caller.display_name||'Thành viên'), caller_avatar:callerAvatar, video:invite.call_video===true, expires_at:invite.expires_at } });
+    }
+
+    // Cancel a previously pushed incoming-call notification. The cancellation is
+    // authenticated against the original caller and exact target; it never trusts
+    // a client-supplied phone number or push endpoint.
+    if (action === 'call_cancel') {
+      const callerToken = String(input.p_token || '');
+      const targetId = String(input.target_member_id || '');
+      const callId = String(input.call_id || '');
+      if (!callerToken || !targetId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(callId)) {
+        return json({ error: 'Yêu cầu hủy cuộc gọi không hợp lệ.' }, 400);
+      }
+      const callerHash = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(callerToken))));
+      const { data: caller, error: callerError } = await db.from('pz_lobby_members')
+        .select('id,court_code,room_code,phone').eq('token_hash', callerHash).eq('court_code', courtCode)
+        .is('left_at', null).gt('last_seen', new Date(Date.now() - 3 * 60 * 1000).toISOString()).maybeSingle();
+      if (callerError || !caller) return json({ error: 'Phiên gọi của người gọi đã hết hạn.' }, 401);
+      const { data: invite } = await db.from('pz_call_push_invites').select('call_id,recipient_member_id,status,expires_at')
+        .eq('call_id', callId).eq('caller_member_id', caller.id).eq('recipient_member_id', targetId).maybeSingle();
+      if (!invite) return json({ ok: true, sent: 0, skipped: 'invite_not_found' });
+      if (invite.status !== 'cancelled') await db.from('pz_call_push_invites').update({ status: 'cancelled' }).eq('call_id', callId);
+      const { data: recipient } = await db.from('pz_lobby_members').select('phone')
+        .eq('id', targetId).eq('court_code', caller.court_code).eq('room_code', caller.room_code).maybeSingle();
+      const recipientPhone = String(recipient?.phone || '').replace(/\D/g, '');
+      if (!recipientPhone) return json({ ok: true, sent: 0, skipped: 'recipient_phone_missing' });
+      const { data: subscriptions, error: subError } = await db.from('pz_push_subscriptions')
+        .select('id,endpoint,p256dh,auth').eq('court_code', caller.court_code).eq('role', 'guest').eq('player_phone', recipientPhone);
+      if (subError) return json({ error: 'Không đọc được thiết bị Push của người nhận.' }, 500);
+      webpush.setVapidDetails('https://xevesanvantri.netlify.app', vapidPublicKey, vapidPrivateKey);
+      const result = await pushTo(db, subscriptions || [], { title: 'call_cancel', body: '', kind: 'call_cancel', call_id: callId, tag: `pz-call-${callId}` } as any, { TTL: 45, urgency: 'high' });
+      return json({ ok: true, ...result });
+    }
+
+    // Direct-call Web Push fallback. The caller token is validated against the
+    // existing lobby member row; the recipient is resolved server-side in the same room.
+    if (action === 'call_invite') {
+      const callerToken = String(input.p_token || '');
+      const targetId = String(input.target_member_id || '');
+      const callId = String(input.call_id || '');
+      if (!callerToken || !targetId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(callId)) {
+        return json({ error: 'Lời mời cuộc gọi không hợp lệ.' }, 400);
+      }
+      const callerHash = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(callerToken))));
+      const { data: caller, error: callerError } = await db.from('pz_lobby_members')
+        .select('id,session_id,court_code,room_code,phone,display_name,last_seen,left_at')
+        .eq('token_hash', callerHash).eq('court_code', courtCode).is('left_at', null)
+        .gt('last_seen', new Date(Date.now() - 3 * 60 * 1000).toISOString()).maybeSingle();
+      if (callerError || !caller) return json({ error: 'Phiên gọi của người gọi đã hết hạn.' }, 401);
+      const { data: callerSession } = await db.from('guest_sessions').select('id,status,expires_at,phone_hash,court_code,room_code')
+        .eq('id', caller.session_id).eq('status', 'active').gt('expires_at', new Date().toISOString()).maybeSingle();
+      if (!callerSession || callerSession.court_code !== caller.court_code || callerSession.room_code !== caller.room_code) return json({ error: 'Phiên người gọi không còn hiệu lực.' }, 401);
+      const { data: recipient, error: recipientError } = await db.from('pz_lobby_members')
+        .select('id,session_id,court_code,room_code,phone,display_name,last_seen,left_at')
+        .eq('id', targetId).eq('court_code', caller.court_code).eq('room_code', caller.room_code).is('left_at', null).maybeSingle();
+      if (recipientError || !recipient || recipient.id === caller.id) return json({ ok: true, skipped: 'recipient_unavailable' });
+      const { data: recipientSession } = await db.from('guest_sessions').select('id,status,expires_at,court_code,room_code')
+        .eq('id', recipient.session_id).eq('status', 'active').gt('expires_at', new Date().toISOString()).maybeSingle();
+      if (!recipientSession || recipientSession.court_code !== recipient.court_code || recipientSession.room_code !== recipient.room_code) return json({ ok: true, skipped: 'recipient_session_expired' });
+      // Do not infer foreground state from last_seen: browsers can suspend a PWA
+      // immediately after a heartbeat. Always deliver; the Service Worker suppresses
+      // a duplicate system notification only when a PEAKZONE window is visible/focused.
+      const forceWebFallback = input.force_web === true;
+      const { data: priorInvite } = await db.from('pz_call_push_invites').select('call_id').eq('call_id', callId).maybeSingle();
+      if (priorInvite && !forceWebFallback) return json({ ok: true, skipped: 'duplicate_call' });
+      const expiresAt = new Date(Date.now() + 45000).toISOString();
+      const { error: inviteError } = await db.from('pz_call_push_invites').insert({
+        call_id: callId, court_code: caller.court_code, room_code: caller.room_code,
+        caller_member_id: caller.id, recipient_member_id: recipient.id, expires_at: expiresAt, call_video: !!input.video, status: 'sent'
+      });
+      if (inviteError && !String(inviteError.message || '').toLowerCase().includes('duplicate')) return json({ error: 'Không ghi được lời mời cuộc gọi.' }, 500);
+      const recipientPhone = String(recipient.phone || '').replace(/\D/g, '');
+      if (!recipientPhone) return json({ ok: true, skipped: 'recipient_phone_missing' });
+      const { data: subscriptions, error: subError } = await db.from('pz_push_subscriptions')
+        .select('id,endpoint,p256dh,auth').eq('court_code', caller.court_code).eq('role', 'guest').eq('player_phone', recipientPhone);
+      if (subError) return json({ error: 'Không đọc được thiết bị Push của người nhận.' }, 500);
+      if (!subscriptions?.length) return json({ ok: true, sent: 0, skipped: 'no_web_push_subscription' });
+      let callerAvatar = '';
+      if (callerSession.phone_hash) {
+        const { data: cp } = await db.from('pz_community_profiles').select('avatar_path').eq('court_code', caller.court_code).eq('phone_hash', callerSession.phone_hash).maybeSingle();
+        if (cp?.avatar_path) callerAvatar = `${supabaseUrl}/storage/v1/object/public/pz-community/${cp.avatar_path}`;
+      }
+      webpush.setVapidDetails('https://xevesanvantri.netlify.app', vapidPublicKey, vapidPrivateKey);
+      const video = !!input.video;
+      const message = {
+        title: 'Cuộc gọi đến',
+        body: `${String(caller.display_name || 'Thành viên').slice(0, 60)} đang gọi ${video ? 'video' : 'thoại'} cho bạn.`,
+        url: `/?pz_call=${encodeURIComponent(callId)}&pz_room=${encodeURIComponent(caller.room_code)}`,
+        kind: 'call', call_id: callId, caller_name: String(caller.display_name || 'Thành viên').slice(0, 60),
+        caller_avatar: callerAvatar, caller_member_id: String(caller.id), call_mode: video ? 'video' : 'audio', tag: `pz-call-${callId}`,
+        expires_at: expiresAt, require_interaction: true
+      };
+      let sent = 0, failed = 0;
+      await Promise.all(subscriptions.map(async (sub: any) => {
+        try {
+          await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify(message), { TTL: 45, urgency: 'high' });
+          sent++;
+        } catch (err) {
+          failed++;
+          const code = Number((err as any)?.statusCode || 0);
+          if (code === 404 || code === 410) await db.from('pz_push_subscriptions').delete().eq('id', sub.id);
+        }
+      }));
+      return json({ ok: true, sent, failed, expires_at: expiresAt });
+    }
+
     const { data: secret, error: secretError } = await db.from('pz_owner_secrets').select('email,version').eq('court_code', courtCode).maybeSingle();
     if (secretError || !secret) return json({ error: 'Chưa thiết lập tài khoản chủ sân trên máy chủ.' }, 403);
     const adminEmail = String(secret.email);
@@ -164,7 +300,7 @@ async function handle(req: Request): Promise<Response> {
       const { data: owners, error: ownersError } = await db.from('pz_push_subscriptions').select('id,endpoint,p256dh,auth').eq('court_code', courtCode).eq('role', 'admin');
       if (ownersError) return json({ error: ownersError.message }, 500);
       notifiedOrders.add(key);
-      webpush.setVapidDetails('https://xevevantri.netlify.app', vapidPublicKey, vapidPrivateKey);
+      webpush.setVapidDetails('https://xevesanvantri.netlify.app', vapidPublicKey, vapidPrivateKey);
       const result = await pushTo(db, owners || [], {
         title: '🥤 Đơn gọi món mới',
         body: `${String(order.who || 'Khách').slice(0, 60)}: ${Number(order.qty) || 1} x ${String(order.name || '').slice(0, 80)}`,
@@ -254,7 +390,7 @@ async function handle(req: Request): Promise<Response> {
       .eq('court_code', courtCode);
     if (error) return json({ error: `Không đọc được danh sách thiết bị: ${error.message}` }, 500);
 
-    webpush.setVapidDetails('https://xevevantri.netlify.app', vapidPublicKey, vapidPrivateKey);
+    webpush.setVapidDetails('https://xevesanvantri.netlify.app', vapidPublicKey, vapidPrivateKey);
     const { sent, failed, removed } = await pushTo(db, subscriptions || [], { title, body, url });
     return json({ ok: true, total: (subscriptions || []).length, sent, failed, removed });
   } catch (err) {
@@ -262,11 +398,11 @@ async function handle(req: Request): Promise<Response> {
   }
 }
 
-const ALLOWED_ORIGINS = ['https://xevevantri.netlify.app', 'https://xeve-vantri.netlify.app'];
+const ALLOWED_ORIGINS = new Set(['https://xevesanvantri.netlify.app', 'capacitor://localhost', 'http://localhost', 'https://localhost']);
 Deno.serve(async (req) => {
   const res = await handle(req);
   const origin = req.headers.get('origin') || '';
-  if (ALLOWED_ORIGINS.includes(origin)) res.headers.set('Access-Control-Allow-Origin', origin);
+  if (ALLOWED_ORIGINS.has(origin)) res.headers.set('Access-Control-Allow-Origin', origin);
   res.headers.set('Vary', 'Origin');
   return res;
 });

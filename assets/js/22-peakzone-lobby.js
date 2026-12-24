@@ -546,6 +546,7 @@
     connect();
     await refresh();
     // The Realtime SUBSCRIBED callback performs the one initial history load.
+    window.dispatchEvent(new CustomEvent('pz-lobby-ready'));
   }
   async function refresh() {
     if (!me) return;
@@ -743,6 +744,7 @@
       });
   }
   const myName = () => me?.isOwnerLounge ? 'Chủ sân' : ((cache[me.room] || []).find(e => e.id === me.id)?.name || session.name || 'Khách');
+  window.PZLobbyCommunityContext = () => me && ({ token:me.token, id:me.id, room:me.room, court:me.court, phone:me.phone, name:myName() });
   const send = (event, payload) => channel && channel.send({ type: 'broadcast', event, payload: Object.assign({ from: me.id, name: myName() }, payload) });
   async function post(event, payload) {
     const outgoing = event === 'rtc'
@@ -785,7 +787,34 @@
     if (status === 'muted') { toast(message, 'error'); await pull(); return false; }
     throw new Error(message);
   }
-  const signal = payload => (me ? post('rtc', payload).catch(fail) : Promise.resolve());
+  const signal = payload => {
+    if (!me) return Promise.resolve();
+    return post('rtc', payload).then(async result => {
+      if (payload?.type === 'call-invite' && payload?.to && payload?.callId) {
+        const call = { toMemberId:String(payload.to), callId:String(payload.callId), video:payload.video !== false };
+        try { if (typeof window.pzSendNativeCallPush === 'function') await window.pzSendNativeCallPush(call); }
+        catch (nativePushError) { console.warn('[PeakZone native call push]', nativePushError); }
+        // Always try Web Push too: one account may have a native app and a separate
+        // Home Screen PWA device. The Service Worker suppresses the alert on a
+        // visible/focused PEAKZONE window to avoid duplicate foreground prompts.
+        try { if (typeof window.pzSendCallPush === 'function') await window.pzSendCallPush(call); }
+        catch (webPushError) { console.warn('[PeakZone Web Push fallback]', webPushError); }
+      }
+      if (payload?.type === 'call-cancel' && payload?.to && payload?.callId) {
+        const call = { toMemberId:String(payload.to), callId:String(payload.callId) };
+        let nativeResult = null;
+        try { if (typeof window.pzCancelNativeCallPush === 'function') nativeResult = await window.pzCancelNativeCallPush(call); }
+        catch (nativeCancelError) { console.warn('[PeakZone native call cancel]', nativeCancelError); }
+        // Cancel both channels: the same account may have a native phone and a separate PWA device.
+        // Sending a cancel to a device without a matching notification is harmless.
+        if (typeof window.pzCancelCallPush === 'function') {
+          try { await window.pzCancelCallPush(call); }
+          catch (webCancelError) { console.warn('[PeakZone Web Push cancel]', webCancelError); }
+        }
+      }
+      return result;
+    }).catch(fail);
+  };
   let pullWarning = '';
   const INLINE_PUBLIC_CHAT_KINDS = new Set(['text','sticker','reaction','edit','pin','recall','poll_create','poll_vote','poll_close']);
   function isSafeInlinePublicChatPayload(payload) {
@@ -985,7 +1014,17 @@
     el.querySelector('.pzl-meet-badges').textContent = el.connectionStatus || (blocked ? '🔇 Đã bị khóa video' : flags);
     el.classList.toggle('camera-off', !frameReady);
   }
-  const member = id => me && (cache[me.room] || []).find(e => e.id === id);
+  const member = id => {
+    if (!me) return null;
+    const base = (cache[me.room] || []).find(e => e.id === id);
+    const profile = window.PZCommunityProfileForMember?.(id);
+    return base && profile ? Object.assign({}, base, { avatar_url:profile.avatar_url, avatarUrl:profile.avatar_url }) : base;
+  };
+
+  window.addEventListener('pz-community-profiles-updated', () => {
+    if (!me) return;
+    try { renderConversations(); renderChat(); renderCall(); updateMeetHeader(); } catch (e) { console.warn('[PeakZone community avatar repaint]', e); }
+  });
 
   /* ---------- Chat ---------- */
   const chats = [];
@@ -1174,7 +1213,7 @@
     if (searchBox) searchBox.hidden = false;
     const latestByPeer = peer => chatPeerMessages(peer).filter(m => !['read','reaction','edit','pin'].includes(m.kind) && !isChatMessageHidden(m.messageId, hiddenSet)).slice().sort((a,b)=>chatMillis(b.sentAt)-chatMillis(a.sentAt))[0];
     const people = (cache[me.room] || []).filter(e => e && e.id && e.id !== me.id)
-      .map(e => ({ ...e, __last: latestByPeer(e.id) }))
+      .map(e => ({ ...e, ...(window.PZCommunityProfileForMember?.(e.id) || {}), __last: latestByPeer(e.id) }))
       .filter(e => needle
         ? String(e.name || '').toLocaleLowerCase('vi').includes(needle) || chatPreview(e.__last).toLocaleLowerCase('vi').includes(needle)
         : (!!e.__last || activeChatPeer === e.id))
@@ -1191,7 +1230,9 @@
     const memberRows = people.map(e => {
       const last = e.__last || latestByPeer(e.id), count = unreadCount(e.id), active = threadOpen && activeChatPeer === e.id ? ' active' : '';
       if (isThreadHidden(e.id, last) && activeChatPeer !== e.id) return '';
-      return `<div class="pzl-conversation-line"><button type="button" class="pzl-conversation${active}" data-chat-peer="${h(e.id)}"><span class="pzl-conv-avatar">${h(chatInitial(e.name))}<i class="${chatPeerOnline(e.id)?'online':''}"></i></span><span class="pzl-conv-copy"><b>${h(e.name || 'Thành viên')}</b><small>${h(chatPreview(last))}</small></span><span class="pzl-conv-meta"><small>${last ? h(chatTimeLabel(last.sentAt)) : (chatPeerOnline(e.id)?'Đang online':'')}</small>${count ? `<i>${count>99?'99+':count}</i>` : ''}</span></button><button type="button" class="pzl-conv-delete" data-chat-delete-thread="${h(e.id)}" title="Xóa cuộc trò chuyện" aria-label="Xóa cuộc trò chuyện với ${h(e.name || 'thành viên')}">🗑</button></div>`;
+      const avatarUrl = chatHeadAvatarUrl(e);
+      const avatarMarkup = avatarUrl ? `<img src="${h(avatarUrl)}" alt="" loading="lazy" decoding="async">` : h(chatInitial(e.name));
+      return `<div class="pzl-conversation-line"><button type="button" class="pzl-conversation${active}" data-chat-peer="${h(e.id)}"><span class="pzl-conv-avatar">${avatarMarkup}<i class="${chatPeerOnline(e.id)?'online':''}"></i></span><span class="pzl-conv-copy"><b>${h(e.name || 'Thành viên')}</b><small>${h(chatPreview(last))}</small></span><span class="pzl-conv-meta"><small>${last ? h(chatTimeLabel(last.sentAt)) : (chatPeerOnline(e.id)?'Đang online':'')}</small>${count ? `<i>${count>99?'99+':count}</i>` : ''}</span></button><button type="button" class="pzl-conv-delete" data-chat-delete-thread="${h(e.id)}" title="Xóa cuộc trò chuyện" aria-label="Xóa cuộc trò chuyện với ${h(e.name || 'thành viên')}">🗑</button></div>`;
     }).join('');
     const emptyPrivateRow = needle
       ? '<div class="pzl-conv-empty">Không tìm thấy thành viên phù hợp.</div>'
@@ -1604,7 +1645,8 @@
     const messageMenu = `<div class="pzl-message-actions"><button type="button" data-chat-reply="${h(m.messageId)}" title="Trả lời" aria-label="Trả lời">↩</button><button type="button" data-chat-react-menu="${h(m.messageId)}" title="Thả cảm xúc" aria-label="Thả cảm xúc">☺</button><button type="button" data-chat-more-menu="${h(menuKey)}" title="Thêm thao tác" aria-label="Thêm thao tác">⋯</button></div><div class="pzl-message-more" data-message-more="${h(menuKey)}"${openChatMoreMessage === menuKey ? '' : ' hidden'}>${canEdit?`<button type="button" data-chat-edit="${h(m.messageId)}">✏️ Sửa tin nhắn</button>`:''}<button type="button" data-chat-copy="${h(m.messageId)}">📋 Sao chép</button><button type="button" data-chat-forward="${h(m.messageId)}">↗ Chuyển tiếp</button><button type="button" data-chat-favorite="${h(m.messageId)}">${favorite?'★ Bỏ quan trọng':'☆ Đánh dấu quan trọng'}</button><button type="button" data-chat-pin="${h(m.messageId)}">${m.pinned?'📌 Bỏ ghim':'📌 Ghim tin nhắn'}</button><button type="button" data-chat-delete="${h(m.messageId)}">🗑 Xóa ở phía tôi</button>${canRecall?`<button type="button" class="danger" data-chat-recall="${h(m.messageId)}">↶ Thu hồi với mọi người</button>`:''}</div><div class="pzl-reaction-menu" data-reaction-menu="${h(m.messageId)}" hidden>${['👍','❤️','😂','😮','😢','👏'].map(e=>`<button type="button" data-chat-reaction="${e}" data-message-id="${h(m.messageId)}" aria-label="Thả ${e}">${e}</button>`).join('')}</div>`;
     const markers = `${m.edited ? '<small class="pzl-chat-edited">· đã sửa</small>' : ''}${m.pinned ? '<small class="pzl-chat-pinned">📌 Đã ghim</small>' : ''}${favorite ? '<small class="pzl-chat-favorite">⭐ Quan trọng</small>' : ''}`;
     const sendState = m.pending ? '<span class="pzl-chat-pending">· Đang gửi…</span>' : '';
-    return `<article class="pzl-chat-row${ownClass}" data-chat-message-id="${h(m.messageId || '')}" data-chat-client-id="${h(m.clientMessageId || '')}">${!mine ? `<div class="pzl-chat-avatar" aria-hidden="true">${h(chatInitial(m.name))}</div>` : ''}<div class="pzl-chat-body">${!mine ? `<div class="pzl-chat-sender">${h(m.name)}</div>` : ''}<div class="pzl-chat-bubble">${quote}${body}${markers}<div class="pzl-chat-time">${h(chatTimeLabel(m.sentAt))} ${sendState} ${read}</div></div>${reactionHtml ? `<div class="pzl-message-reactions">${reactionHtml}</div>` : ''}${messageMenu}</div></article>`;
+    const senderAvatar = !mine ? window.PZCommunityProfileForMember?.(m.from)?.avatar_url : '';
+    return `<article class="pzl-chat-row${ownClass}" data-chat-message-id="${h(m.messageId || '')}" data-chat-client-id="${h(m.clientMessageId || '')}">${!mine ? `<div class="pzl-chat-avatar" aria-hidden="true">${senderAvatar ? `<img src="${h(senderAvatar)}" alt="" loading="lazy">` : h(chatInitial(m.name))}</div>` : ''}<div class="pzl-chat-body">${!mine ? `<div class="pzl-chat-sender">${h(m.name)}</div>` : ''}<div class="pzl-chat-bubble">${quote}${body}${markers}<div class="pzl-chat-time">${h(chatTimeLabel(m.sentAt))} ${sendState} ${read}</div></div>${reactionHtml ? `<div class="pzl-message-reactions">${reactionHtml}</div>` : ''}${messageMenu}</div></article>`;
   }
   function chatMessageInActiveThread(m) {
     if (activeChatPeer === 'group') return !m.directTo;
@@ -1668,7 +1710,10 @@
     const onlineCount = (cache[me.room] || []).filter(e => e && (e.online === true || e.online === 1 || e.online === 'true' || e.online === 't')).length;
     const peer = activeChatPeer === 'group' ? null : member(activeChatPeer);
     const title = peer?.name || (activeChatPeer === 'group' ? 'Trà đá Vân Trì' : chatPeerName(activeChatPeer));
-    const avatar = $('pzlChatHeaderAvatar'); if (avatar) avatar.textContent = activeChatPeer === 'group' ? '👥' : chatInitial(title);
+    const avatar = $('pzlChatHeaderAvatar'); if (avatar) {
+      const src = activeChatPeer === 'group' ? '' : chatHeadAvatarUrl(peer);
+      avatar.innerHTML = src ? `<img src="${h(src)}" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:50%" loading="lazy">` : (activeChatPeer === 'group' ? '👥' : h(chatInitial(title)));
+    }
     const titleEl = $('pzlChatHeaderTitle'); if (titleEl) titleEl.textContent = title;
     const headerCallActions = $('pzlChatHeaderActions');
     if (headerCallActions) headerCallActions.hidden = activeChatPeer === 'group';
@@ -2314,6 +2359,10 @@
   const incomingCallPrompts = new Set();
   const incomingCallPromptFinish = new Map();
   let pendingDirectCall = null;
+  const nativeAcceptedCallIds = new Set();
+  const nativeEndRequestedCallIds = new Set();
+  let activeNativeCallId = '';
+  let nativeIncomingCallAccepted = false;
   let incomingToneContext = null, incomingToneOscillator = null, incomingToneGain = null, incomingToneTimer = null;
   function stopIncomingTone() {
     if (incomingToneTimer) clearInterval(incomingToneTimer);
@@ -2550,6 +2599,52 @@
     } catch (e) { toast('Không bật được camera. Hãy kiểm tra quyền truy cập camera.', 'error'); }
     finally { connectingCall = false; renderCall(); }
   }
+
+  const isNativeCallClientEnabled = () => {
+    try { return !!(window.Capacitor && (window.Capacitor.isNativePlatform?.() || ['ios','android'].includes(window.Capacitor.getPlatform?.())) && localStorage.getItem('pz_native_call_notifications_enabled') === '1'); }
+    catch (_) { return false; }
+  };
+  window.addEventListener('pz-native-call-action', event => {
+    const detail = event.detail || {};
+    const action = String(detail.action || ''), callId = String(detail.callId || ''), callerId = String(detail.callerMemberId || '');
+    if (action === 'answer' && callId) {
+      nativeAcceptedCallIds.add(callId);
+      activeNativeCallId = callId;
+      nativeIncomingCallAccepted = true;
+      if (callerId) incomingCallPromptFinish.get(callerId)?.(true);
+      const resume = async () => {
+        if (!me && typeof window.PZLobbyOpen === 'function') await window.PZLobbyOpen();
+        if (!me?.token || !callerId) throw new Error('Hãy vào lại Sảnh giao lưu để nhận cuộc gọi.');
+        if (liveKitRoom && liveKitMode === 'direct' && directCallPeerId === callerId) return;
+        if (liveKitRoom || connectingCall) return;
+        directCallPeerName = String(detail.callerName || member(callerId)?.name || 'Thành viên');
+        show('call');
+        await callUp(detail.video !== false, '', callerId, 'direct');
+      };
+      resume().catch(error => {
+        console.warn('[PEAKZONE native answer resume]', error);
+        signal({ type:'call-reject', to:callerId, callId });
+        toast(error?.message || 'Không thể kết nối cuộc gọi. Hãy thử gọi lại.', 'error');
+      });
+    } else if ((action === 'decline' || action === 'dismiss') && callerId) {
+      incomingCallPromptFinish.get(callerId)?.(false);
+      const reject = () => signal({ type:'call-reject', to:callerId, callId });
+      if (!me && typeof window.PZLobbyOpen === 'function') window.PZLobbyOpen().then(reject).catch(error => console.warn('[PEAKZONE native decline resume]', error));
+      else reject();
+    } else if (action === 'end' && callId) {
+      if (nativeEndRequestedCallIds.delete(callId)) return;
+      if (activeNativeCallId === callId) {
+        activeNativeCallId = ''; nativeIncomingCallAccepted = false;
+        if (liveKitRoom && liveKitMode === 'direct') hangUp(true);
+        else if (callerId) signal({ type:'call-reject', to:callerId, callId });
+      } else if (callerId) {
+        incomingCallPromptFinish.get(callerId)?.(false);
+        signal({ type:'call-reject', to:callerId, callId });
+      }
+    }
+  });
+
+
   async function toggleMic() {
     if (!stream || imMuted()) return;
     const track = localMicTrack(); if (!track) return;
@@ -2628,7 +2723,10 @@
       });
       $('pzlVideos').appendChild(el);
     }
-    el.querySelector('.pzl-meet-avatar').textContent = String(name || 'P').trim().split(/\s+/).slice(0,2).map(x=>x[0]||'').join('').toUpperCase() || 'P';
+    const meetAvatar = el.querySelector('.pzl-meet-avatar');
+    const profile = window.PZCommunityProfileForMember?.(id);
+    const avatarUrl = profile?.avatar_url || '';
+    meetAvatar.innerHTML = avatarUrl ? `<img src="${h(avatarUrl)}" alt="" loading="lazy" decoding="async">` : h(String(name || 'P').trim().split(/\s+/).slice(0,2).map(x=>x[0]||'').join('').toUpperCase() || 'P');
     if (media) el.media = media;
     el.label = name; el.connectionStatus = connectionStatus || el.connectionStatus || '';
     paint(el); updateMeetHeader();
@@ -2742,8 +2840,11 @@
       if (m.type === 'media-state') return;
     }
     if (m.type === 'call-reject' || m.type === 'reject') {
-      if (pendingDirectCall?.id === id) { clearPendingDirectCall(); closePeer(id); hangUp(false); if(tab==='call')show('chat'); }
-      else closePeer(id);
+      if (pendingDirectCall?.id === id) {
+        const callId = pendingDirectCall.callId;
+        if (callId) signal({ type:'call-cancel', to:id, callId });
+        clearPendingDirectCall(); closePeer(id); hangUp(false); if(tab==='call')show('chat');
+      } else closePeer(id);
       toast(`${m.name || 'Thành viên'} không nhận cuộc gọi.`, 'info'); return;
     }
     if (m.type === 'call-invite') {
@@ -2758,7 +2859,11 @@
       return;
     }
     if (m.type === 'call-accept') {
-      if (pendingDirectCall?.id === id) clearPendingDirectCall();
+      if (pendingDirectCall?.id === id) {
+        const callId = pendingDirectCall.callId;
+        if (callId) signal({ type:'call-cancel', to:id, callId });
+        clearPendingDirectCall();
+      }
       if (!stream) return;
       let peer=peers.get(id) || makePeer(id,m.name||'Thành viên');
       peer.expectVideo = m.video !== false && (pendingDirectCall?.video !== false);
@@ -3243,15 +3348,16 @@
         }
       }
       if (targetId) {
-        pendingDirectCall = { id: target, video: !!video, timer: setTimeout(() => {
+        const callId = window.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
+        pendingDirectCall = { id: target, callId, video: !!video, timer: setTimeout(() => {
           if (pendingDirectCall?.id !== target) return;
-          signal({ type: 'call-cancel', to: target });
+          signal({ type: 'call-cancel', to: target, callId });
           clearPendingDirectCall();
           hangUp(false);
           show('chat');
           toast('Người nhận chưa trả lời cuộc gọi.', 'info');
         }, 45000) };
-        await signal({ type: 'call-invite', to: target, video: !!video });
+        await signal({ type: 'call-invite', to: target, video: !!video, callId });
       } else if (acceptFrom) {
         await signal({ type: 'call-accept', to: String(acceptFrom), video: !!video });
       } else {
@@ -3310,7 +3416,27 @@
       return;
     }
     if (message.type === 'call-invite') {
+      const callId = String(message.callId || '');
+      const acceptedByNative = !!callId && nativeAcceptedCallIds.delete(callId);
+      if (acceptedByNative) { activeNativeCallId = callId; nativeIncomingCallAccepted = true; }
+      if (isNativeCallClientEnabled() && callId) {
+        // PushKit/FCM owns the incoming-call surface on native builds. Do not
+        // overlay a second JavaScript prompt; answer from CallKit/CallStyle starts LiveKit.
+        if (acceptedByNative && !liveKitRoom && !connectingCall) {
+          directCallPeerName = String(message.name || member(id)?.name || 'Thành viên');
+          show('call');
+          await callUp(message.video !== false, '', id, 'direct');
+        }
+        return;
+      }
       notifyPhone(`${message.name || member(id)?.name || 'Thành viên'} đang gọi bạn`, message.video === false ? 'Cuộc gọi thoại đến' : 'Cuộc gọi video đến', `pz-call-${id}`);
+      if (acceptedByNative && !liveKitRoom && !connectingCall) {
+        directCallPeerName = String(message.name || member(id)?.name || 'Thành viên');
+        show('call');
+        await callUp(message.video !== false, '', id, 'direct');
+        return;
+      }
+      if (liveKitRoom && liveKitMode === 'direct' && directCallPeerId === id && activeNativeCallId === callId) return;
       if (liveKitRoom || connectingCall || incomingCallPrompts.has(id)) {
         await signal({ type: 'call-reject', to: id });
         return;
@@ -3402,7 +3528,13 @@
   function hangUp(notify = true) {
     const room = liveKitRoom;
     const pendingId = pendingDirectCall?.id || '';
-    if (notify && pendingId) signal({ type: 'call-cancel', to: pendingId });
+    if (nativeIncomingCallAccepted && activeNativeCallId) {
+      const endingId = activeNativeCallId;
+      nativeEndRequestedCallIds.add(endingId);
+      try { const nativePlugin = window.Capacitor?.Plugins?.PeakZoneCallKit || window.Capacitor?.Plugins?.PeakZoneNativeCalls; nativePlugin?.endCall?.({ callId: endingId }).catch?.(() => {}); } catch (_) {}
+    }
+    activeNativeCallId = ''; nativeIncomingCallAccepted = false;
+    if (notify && pendingId) signal({ type: 'call-cancel', to: pendingId, callId: pendingDirectCall?.callId || '' });
     else if (notify && liveKitMode === 'direct' && directCallPeerId) signal({ type: 'bye', to: directCallPeerId });
     clearPendingDirectCall();
     liveKitRoom = null;
@@ -3755,6 +3887,10 @@
 #pzl .pzl-chat-row{display:flex;align-items:flex-end;gap:7px;margin:9px 0;max-width:100%}
 #pzl .pzl-chat-row.mine{justify-content:flex-end}
 #pzl .pzl-chat-avatar{width:30px;height:30px;flex:0 0 30px;border-radius:50%;display:grid;place-items:center;background:#d4e5f5;color:#19466d;font-size:10px;font-weight:900;border:1px solid #bdd2e5}
+#pzl .pzl-chat-avatar img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
+#pzl .pzl-conv-avatar img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
+#pzl .pzl-meet-avatar img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
+#pzl .pzl-chat-header-icon img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
 #pzl .pzl-chat-body{max-width:min(82%,560px);min-width:0;display:flex;flex-direction:column;align-items:flex-start}
 #pzl .pzl-chat-row.mine .pzl-chat-body{align-items:flex-end}
 #pzl .pzl-chat-sender{margin:0 0 3px 8px;color:#51677d;font-size:10px;font-weight:900}
@@ -4606,6 +4742,65 @@
     return false;
   }
   window.PZLobbyOpen = openLobby;
+  const pzCallUrlState = (() => { try { const u=new URL(location.href); return { invite:u.searchParams.get('pz_call')||'', decline:u.searchParams.get('pz_call_decline')||'', caller:u.searchParams.get('pz_caller_member')||'' }; } catch (_) { return {invite:'',decline:'',caller:''}; } })();
+  const pzCallDeepLink = pzCallUrlState.invite;
+  const pzCallDeclineLink = pzCallUrlState.decline;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(pzCallDeclineLink) && /^[0-9a-f-]{36}$/i.test(pzCallUrlState.caller)) {
+    let decliningCallLink = false;
+    const resumeCallDecline = () => {
+      if (session?.role !== 'guest' || decliningCallLink) return;
+      const key = 'pz_call_decline_handled_' + pzCallDeclineLink;
+      try { if (sessionStorage.getItem(key) === '1') return; } catch (_) {}
+      decliningCallLink = true;
+      openLobby().then(opened => {
+        if (!opened) return;
+        return signal({ type:'call-reject', to:pzCallUrlState.caller, callId:pzCallDeclineLink });
+      }).then(() => {
+        try { sessionStorage.setItem(key,'1'); } catch (_) {}
+        try { const clean=new URL(location.href); ['pz_call_decline','pz_caller_member','pz_call','pz_room'].forEach(k=>clean.searchParams.delete(k)); history.replaceState({},'',clean.pathname+clean.search+clean.hash); } catch (_) {}
+      }).catch(error=>console.warn('[PEAKZONE call decline deep link]',error)).finally(()=>{decliningCallLink=false;});
+    };
+    if (typeof pzAfter === 'function') pzAfter('renderAll', resumeCallDecline);
+    else document.addEventListener('DOMContentLoaded', resumeCallDecline, {once:true});
+  }
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(pzCallDeepLink)) {
+    let openingCallDeepLink = false;
+    const resumeCallInvite = async () => {
+      if (session?.role !== 'guest' || openingCallDeepLink) return;
+      const key = 'pz_call_link_handled_' + pzCallDeepLink;
+      try { if (sessionStorage.getItem(key) === '1') return; } catch (_) {}
+      openingCallDeepLink = true;
+      try {
+        const opened = await openLobby();
+        if (!opened || !me?.token) return;
+        const response = await fetch(`${SUPABASE_URL}/functions/v1/pz-send-push`, {
+          method:'POST', headers:{'Content-Type':'application/json', apikey:SUPABASE_KEY, Authorization:`Bearer ${SUPABASE_KEY}`},
+          body:JSON.stringify({action:'call_lookup',court_code:me.court,p_token:me.token,call_id:pzCallDeepLink}), cache:'no-store'
+        });
+        const result = await response.json().catch(()=>({}));
+        if (!response.ok || !result.ok || !result.call) throw new Error(result.error || 'Cuộc gọi đã kết thúc hoặc hết thời gian chờ.');
+        const call = result.call;
+        if (Date.parse(call.expires_at) <= Date.now()) throw new Error('Cuộc gọi đã hết thời gian chờ.');
+        const accepted = await promptIncomingCall(call.caller_name, call.video === true, false, call.caller_member_id);
+        if (accepted) {
+          directCallPeerName = String(call.caller_name || 'Thành viên');
+          show('call');
+          await callUp(call.video === true, '', String(call.caller_member_id), 'direct');
+        } else {
+          await signal({type:'call-reject',to:String(call.caller_member_id),callId:pzCallDeepLink});
+        }
+        try { sessionStorage.setItem(key, '1'); } catch (_) {}
+      } catch (error) {
+        console.warn('[PEAKZONE call deep link]', error);
+        toast(error?.message || 'Không thể mở lời mời cuộc gọi.', 'info');
+      } finally {
+        try { const clean = new URL(location.href); clean.searchParams.delete('pz_call'); clean.searchParams.delete('pz_room'); history.replaceState({}, '', clean.pathname + clean.search + clean.hash); } catch (_) {}
+        openingCallDeepLink = false;
+      }
+    };
+    if (typeof pzAfter === 'function') pzAfter('renderAll', resumeCallInvite);
+    else document.addEventListener('DOMContentLoaded', resumeCallInvite, { once:true });
+  }
   window.PZLobbyExit = async function () {
     if (session?.role === 'admin' && me?.isOwnerLounge) return leave();
     if (session?.role !== 'guest') return false;
