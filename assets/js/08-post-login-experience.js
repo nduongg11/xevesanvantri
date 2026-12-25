@@ -3,7 +3,8 @@
     { tab: 'dashboard', icon: '📊', label: 'Tổng quan' },
     { tab: 'rooms', icon: '🏟️', label: 'Phòng' },
     { tab: 'roomDetail', icon: '⚡', label: 'Điều phối' },
-    { tab: 'rank', icon: '🏆', label: 'Xếp hạng' }
+    { tab: 'tournaments', icon: '🏆', label: 'Giải đấu' },
+    { tab: 'rank', icon: '📈', label: 'Xếp hạng' }
   ];
   function renderPeakZoneMobileDock() {
     const dock = document.getElementById('pzMobileDock');

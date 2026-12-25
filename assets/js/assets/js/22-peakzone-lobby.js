@@ -1515,7 +1515,7 @@
   /* ---------- Nút mở sảnh chờ: luôn hiện khi đã đăng nhập ---------- */
   const fab = document.createElement('button');
   fab.id = 'pzlFab'; fab.type = 'button'; fab.textContent = '⏳ Sảnh chờ'; fab.hidden = true;
-  fab.style.cssText = 'position:fixed;right:12px;bottom:calc(180px + env(safe-area-inset-bottom,0px));z-index:9999;background:#65a30d;color:#fff;font-weight:700;font-size:14px;padding:12px 16px;border-radius:999px;box-shadow:0 4px 14px #0008';
+  fab.style.cssText = 'position:fixed;right:12px;bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:9999;background:#65a30d;color:#fff;font-weight:700;font-size:12px;line-height:1.2;padding:8px 12px;border-radius:999px;box-shadow:0 4px 14px #0008;white-space:nowrap;min-height:34px';
   async function openLobby() {
     if (session?.role === 'admin') return openOwnerLobbyDashboard();
     if (session?.role !== 'guest') return false;
