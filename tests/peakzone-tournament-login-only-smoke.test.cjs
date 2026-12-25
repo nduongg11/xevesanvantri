@@ -12,8 +12,13 @@ if (!backend.includes('persistentGuestAuth(')) throw new Error('Backend is not v
 if (backend.includes('guestAuth(db, String(input.p_token))') || backend.includes('guestAuth(db,String(input.p_token))')) throw new Error('Backend still accepts lobby-presence token.');
 if (backend.includes(".from('pz_lobby_members')")) throw new Error('Tournament auth must not require lobby presence.');
 if (!backend.includes(".eq('status','active')") || !backend.includes(".eq('phone_hash',phoneHash)")) throw new Error('Backend must validate active session and matching phone hash.');
-if (!html.includes('20261225-register-cta-04')) throw new Error('Tournament module cache version was not bumped.');
+if (!html.includes('20261225-dupr-gender-defaults-06')) throw new Error('Tournament module cache version was not bumped.');
 if (!frontend.includes('data-pzt-register-now')) throw new Error('Missing direct registration CTA on public tournament cards.');
 if (!frontend.includes('pzt-register-hero')) throw new Error('Missing prominent registration call-to-action in tournament detail.');
 if (!frontend.includes('Bạn đang dùng tài khoản Chủ sân')) throw new Error('Missing owner/player role guidance near registration.');
-console.log('PASS: tournament access uses logged-in PEAKZONE session only; registration CTA is visible and routed to registration tab; owner/player role is clear.');
+if (!html.includes('id=\"gSecTournament\"')) throw new Error('Guest-facing tournament information tab is missing.');
+if (!html.includes('openRegistration?.()')) throw new Error('Tournament registration shortcut is missing from guest registration section.');
+if (!html.includes("['tournament', '🏆', 'Giải đấu']")) throw new Error('Guest navigation is missing the tournament tab.');
+if (!frontend.includes('participantProgressMarkup(d)')) throw new Error('Participant tournament progress panel is missing.');
+if (!frontend.includes('Xem bảng đấu') || !frontend.includes('Xem lịch thi đấu') || !frontend.includes('Xem Knock-out')) throw new Error('Participant shortcuts to group table, schedule and knockout are incomplete.');
+console.log('PASS: tournament access uses logged-in PEAKZONE session only; guest nav has tournament info page and registration shortcut; post-registration progress links to groups, schedule and knockout.');

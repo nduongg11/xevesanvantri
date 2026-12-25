@@ -8871,7 +8871,7 @@ function renderGuestHomeCard() {
     // 2. Danh sách thẻ chức năng theo quyền hệ thống
     const featureCards = [
         { id: 'matches', icon: '⚡', title: 'Trận đấu hôm nay', show: true, target: 'gSecLive' },
-        { id: 'reg', icon: '📝', title: 'Đăng ký thi đấu', show: allowMatchReg, target: 'gSecRegister' },
+        { id: 'reg', icon: '📝', title: 'Đăng ký giải đấu & đặt sân', show: true, target: 'gSecRegister' },
         { id: 'rank', icon: '🏆', title: 'Bảng xếp hạng', show: allowRank, target: 'gSecRank' },
         { id: 'players', icon: '👥', title: 'Danh sách người chơi', show: athletes.length > 0, target: 'gSecProfile' },
         { id: 'history', icon: '🕘', title: 'Lịch sử thi đấu', show: true, target: 'gSecLive' },
@@ -9156,29 +9156,44 @@ ${currentRoom.id ? `<p class="text-[11px] text-cyan-200 mt-1.5">🎟️ Vé <b>$
             </div>
         </section>` : ''}
 
-        <!-- ĐĂNG KÝ NHANH (NẾU ĐƯỢC BẬT) -->
-        ${allowMatchReg ? `
+        <!-- ĐĂNG KÝ GIẢI ĐẤU + ĐẶT SÂN: giải đấu luôn khả dụng sau khi đăng nhập -->
         <section id="gSecRegister" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-<div class="p-3 rounded-xl bg-slate-900/70 border border-slate-700 space-y-2">
-<div class="text-sm font-bold text-emerald-400">🎾 Đặt sân</div>
-<label class="block"><span class="block text-[11px] font-semibold text-slate-300 mb-0.5">Chọn sân</span><select id="gBookCourtName" class="w-full px-2.5 py-1.5 text-xs rounded bg-slate-800 border border-slate-600 text-white">
-${(Array.isArray(st.courts) ? st.courts : []).map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('') || '<option value="">Bất kỳ sân trống</option>'}
-</select><span class="block text-[10px] text-slate-400 mt-0.5 leading-snug">Sân bạn muốn đặt</span></label>
-<label class="block"><span class="block text-[11px] font-semibold text-slate-300 mb-0.5">Ngày chơi</span><input id="gBookCourtDate" type="date" min="${dayKeyOf(Date.now())}" class="w-full px-2.5 py-1.5 text-xs rounded bg-slate-800 border border-slate-600 text-white"><span class="block text-[10px] text-slate-400 mt-0.5 leading-snug">Chọn ngày muốn đặt</span></label>
-<div class="grid grid-cols-2 gap-2">
-<label class="block"><span class="block text-[11px] font-semibold text-slate-300 mb-0.5">Giờ bắt đầu</span><input id="gBookCourtStart" type="time" value="18:00" class="w-full px-2.5 py-1.5 text-xs rounded bg-slate-800 border border-slate-600 text-white" title="Giờ bắt đầu"><span class="block text-[10px] text-slate-400 mt-0.5 leading-snug">VD: 18:00</span></label>
-<label class="block"><span class="block text-[11px] font-semibold text-slate-300 mb-0.5">Giờ kết thúc</span><input id="gBookCourtEnd" type="time" value="20:00" class="w-full px-2.5 py-1.5 text-xs rounded bg-slate-800 border border-slate-600 text-white" title="Giờ kết thúc"><span class="block text-[10px] text-slate-400 mt-0.5 leading-snug">VD: 20:00</span></label>
-</div>
-<label class="block"><span class="block text-[11px] font-semibold text-slate-300 mb-0.5">Ghi chú</span><input id="gBookCourtNote" type="text" placeholder="VD: 4 người, cần thuê vợt" class="w-full px-2.5 py-1.5 text-xs rounded bg-slate-800 border border-slate-600 text-white"><span class="block text-[10px] text-slate-400 mt-0.5 leading-snug">VD: 4 người, cần thuê vợt</span></label>
-<button id="gBtnBookCourt" onclick="submitGuestRequest('court')" class="w-full py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white">Gửi yêu cầu đặt sân</button>
-</div>
-</section>` : ''}
+          <div class="sm:col-span-2 p-4 rounded-xl bg-gradient-to-r from-emerald-950/90 to-slate-900 border border-emerald-400/40 space-y-2">
+            <div class="text-sm font-extrabold text-emerald-300">🏆 Đăng ký giải đấu PEAKZONE</div>
+            <p class="text-xs text-slate-300">Xem các giải đang mở, chọn nội dung đơn/đôi và đăng ký bằng tài khoản PEAKZONE hiện tại. Không cần đang ở Sảnh chờ hoặc Trà đá Vân Trì.</p>
+            <button type="button" onclick="window.PZTournament?.openRegistration?.()" class="w-full sm:w-auto px-5 py-2.5 rounded-lg bg-lime-400 hover:bg-lime-300 text-slate-950 text-sm font-extrabold">✍ Xem giải đang mở & đăng ký</button>
+          </div>
+          ${allowMatchReg ? `
+          <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-700 space-y-2">
+            <div class="text-sm font-bold text-emerald-400">🎾 Đặt sân</div>
+            <label class="block"><span class="block text-[11px] font-semibold text-slate-300 mb-0.5">Chọn sân</span><select id="gBookCourtName" class="w-full px-2.5 py-1.5 text-xs rounded bg-slate-800 border border-slate-600 text-white">
+            ${(Array.isArray(st.courts) ? st.courts : []).map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('') || '<option value="">Bất kỳ sân trống</option>'}
+            </select><span class="block text-[10px] text-slate-400 mt-0.5 leading-snug">Sân bạn muốn đặt</span></label>
+            <label class="block"><span class="block text-[11px] font-semibold text-slate-300 mb-0.5">Ngày chơi</span><input id="gBookCourtDate" type="date" min="${dayKeyOf(Date.now())}" class="w-full px-2.5 py-1.5 text-xs rounded bg-slate-800 border border-slate-600 text-white"><span class="block text-[10px] text-slate-400 mt-0.5 leading-snug">Chọn ngày muốn đặt</span></label>
+            <div class="grid grid-cols-2 gap-2">
+              <label class="block"><span class="block text-[11px] font-semibold text-slate-300 mb-0.5">Giờ bắt đầu</span><input id="gBookCourtStart" type="time" value="18:00" class="w-full px-2.5 py-1.5 text-xs rounded bg-slate-800 border border-slate-600 text-white" title="Giờ bắt đầu"><span class="block text-[10px] text-slate-400 mt-0.5 leading-snug">VD: 18:00</span></label>
+              <label class="block"><span class="block text-[11px] font-semibold text-slate-300 mb-0.5">Giờ kết thúc</span><input id="gBookCourtEnd" type="time" value="20:00" class="w-full px-2.5 py-1.5 text-xs rounded bg-slate-800 border border-slate-600 text-white" title="Giờ kết thúc"><span class="block text-[10px] text-slate-400 mt-0.5 leading-snug">VD: 20:00</span></label>
+            </div>
+            <label class="block"><span class="block text-[11px] font-semibold text-slate-300 mb-0.5">Ghi chú</span><input id="gBookCourtNote" type="text" placeholder="VD: 4 người, cần thuê vợt" class="w-full px-2.5 py-1.5 text-xs rounded bg-slate-800 border border-slate-600 text-white"><span class="block text-[10px] text-slate-400 mt-0.5 leading-snug">VD: 4 người, cần thuê vợt</span></label>
+            <button id="gBtnBookCourt" onclick="submitGuestRequest('court')" class="w-full py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white">Gửi yêu cầu đặt sân</button>
+          </div>` : ''}
+        </section>
+
+        <!-- TRANG GIẢI ĐẤU RIÊNG TRÊN GIAO DIỆN KHÁCH -->
+        <section id="gSecTournament" class="space-y-3">
+          <div class="rounded-xl border border-lime-400/30 bg-slate-900/80 p-4 space-y-2">
+            <div class="text-sm font-extrabold text-lime-300">🏆 Thông tin giải đấu Vân Trì</div>
+            <p class="text-xs text-slate-300">Xem lịch tổ chức, địa điểm, lệ phí, thể thức, nội dung thi đấu, giải thưởng, trạng thái đăng ký, bảng đấu và kết quả.</p>
+          </div>
+          <div id="pztGuestTournamentList" class="space-y-3"><div class="p-3 rounded-xl border border-slate-700 bg-slate-900 text-xs text-slate-400">Đang tải thông tin giải đấu...</div></div>
+        </section>
         
         <nav class="pz-guest-bottom-nav" aria-label="Điều hướng khu vực khách">
             <button type="button" onclick="scrollGuestSection('gSecLive',this)" class="is-active"><span>⚡</span><small>Trực tiếp</small></button>
             <button type="button" onclick="scrollGuestSection('gSecProfile',this)"><span>👤</span><small>Hồ sơ</small></button>
             ${allowRank ? `<button type="button" onclick="scrollGuestSection('gSecRank',this)"><span>🏆</span><small>Xếp hạng</small></button>` : ''}
-            ${allowMatchReg ? `<button type="button" onclick="scrollGuestSection('gSecRegister',this)"><span>📝</span><small>Đăng ký</small></button>` : ''}
+            <button type="button" onclick="scrollGuestSection('gSecRegister',this)"><span>📝</span><small>Đăng ký</small></button>
+            <button type="button" onclick="scrollGuestSection('gSecTournament',this)"><span>🏆</span><small>Giải đấu</small></button>
         </nav>
     `;
     Object.keys(keptHomeScores).forEach(k => { const el = document.getElementById(k); if (el && !el.value) el.value = keptHomeScores[k]; });
@@ -11046,8 +11061,8 @@ pzAfter('renderAll',function(){if(guest())setTimeout(renderGuestPublic,0);if(isO
 <script>
 /* Màn hình khách chia 4 tab */
 (function () {
-  const TABS = [['live', '⚡', 'Trực tiếp'], ['reg', '📝', 'Đăng ký'], ['rank', '🏆', 'Xếp hạng'], ['me', '👤', 'Tổng kết']];
-  const BY_ID = { gSecLive: 'live', gSecRegister: 'reg', gSecMyReq: 'reg', gSecRank: 'rank', gSecProfile: 'me', pzGuestPayments: 'me', pzVenueReviews: 'me' };
+  const TABS = [['live', '⚡', 'Trực tiếp'], ['reg', '📝', 'Đăng ký'], ['tournament', '🏆', 'Giải đấu'], ['rank', '📊', 'Xếp hạng'], ['me', '👤', 'Tổng kết']];
+  const BY_ID = { gSecLive: 'live', gSecRegister: 'reg', gSecTournament: 'tournament', gSecMyReq: 'reg', gSecRank: 'rank', gSecProfile: 'me', pzGuestPayments: 'me', pzVenueReviews: 'me' };
   let active = 'live';
   const opened = new Set();
 
@@ -12086,11 +12101,11 @@ document.addEventListener('DOMContentLoaded',syncBellVisibility);
 <script src="/assets/js/21-peakzone-games.js"></script>
 <script src="/assets/js/21-peakzone-game.js"></script>
     <script src="/assets/js/22-peakzone-lobby.js?v=20261225-dm-push-perf-01"></script>
-    <script src="/assets/js/23-peakzone-public-boardrooms.js?v=20261225-board-circles-04"></script>
+    <script src="/assets/js/23-peakzone-public-boardrooms.js?v=20261225-mobile-board-parity-05"></script>
 <script src="/assets/js/17-push-notifications.js?v=20261225-dm-push-perf-01"></script>
 <script src="/assets/js/25-peakzone-community.js?v=20261225-feed-fast-dm-push-01"></script>
 <script src="/assets/js/26-peakzone-native-calls.js?v=20261225-native-bridge-register-cancel-02"></script>
-<script src="/assets/js/27-peakzone-tournaments.js?v=20261225-register-cta-04"></script>
+<script src="/assets/js/27-peakzone-tournaments.js?v=20261225-dupr-gender-defaults-06"></script>
 <script>
 /* Khách trong phòng được điều phối trận của chính phòng đó */
 (function(){

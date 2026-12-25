@@ -66,16 +66,43 @@ async function ensureProfile(db: any, auth: any) {
   if(e||!data)throw e||new Error('Không tạo được hồ sơ người chơi.'); return data;
 }
 function rootState(data: any) { return data?.state && typeof data.state==='object' ? data.state : data || {}; }
-async function duprForProfile(db:any,court:string,profile:any,mode:'singles'|'doubles') {
+function normalizePlayerGender(player:any):'male'|'female'|null {
+  const raw=String(player?.gender ?? player?.sex ?? player?.gioi_tinh ?? player?.gioiTinh ?? '').trim().toLowerCase();
+  const value=raw.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]/g,'');
+  if(['m','male','man','men','nam','1'].includes(value))return 'male';
+  if(['f','female','woman','women','nu','2'].includes(value))return 'female';
+  return null;
+}
+function categoryGenderFallback(categoryCode:string):'male'|'female'|null {
+  const code=String(categoryCode||'').toLowerCase();
+  if(code.startsWith('mens_'))return 'male';
+  if(code.startsWith('womens_'))return 'female';
+  // Mixed doubles must use each player's gender from the PEAKZONE profile.
+  return null;
+}
+async function duprForProfile(db:any,court:string,profile:any,mode:'singles'|'doubles',categoryCode='') {
   const {data,error}=await db.from('peakzone_state').select('data').eq('court_code',court).maybeSingle();
-  if(error||!data?.data)return {singles:null,doubles:null,selected:null,source:'not_found'};
-  const players=Array.isArray(rootState(data.data)?.players)?rootState(data.data).players:[];
+  const players=(!error&&data?.data&&Array.isArray(rootState(data.data)?.players))?rootState(data.data).players:[];
   let match:any=null;
   for(const p of players){const phone=digits(p?.phone);if(phone.length>=9 && await sha256('peakzone:phone:'+phone)===profile.phone_hash){match=p;break;}}
-  if(!match)return {singles:null,doubles:null,selected:null,source:'not_found'};
+  // DUPR always comes from the existing PEAKZONE player profile. A gender-based
+  // starting rating is used only when that profile has no rating for this format.
   const valid=(v:any)=>{const n=Number(v);return v!==null&&v!==undefined&&v!==''&&Number.isFinite(n)&&n>=2&&n<=8?Number(n.toFixed(3)):null;};
-  const singles=valid(match.duprSingles), doubles=valid(match.duprDoubles) ?? valid(match.dupr);
-  return {singles,doubles,selected:mode==='singles'?singles:doubles,source:'peakzone_state.players'};
+  const general=valid(match?.dupr);
+  const singles=valid(match?.duprSingles) ?? general;
+  const doubles=valid(match?.duprDoubles) ?? general;
+  const existing=mode==='singles'?singles:doubles;
+  const gender=normalizePlayerGender(match) || categoryGenderFallback(categoryCode);
+  const defaultRating=gender==='female'?2.0:(gender==='male'?2.5:null);
+  const selected=existing ?? defaultRating;
+  return {
+    singles,
+    doubles,
+    selected,
+    gender,
+    default_applied:existing==null && defaultRating!=null,
+    source:existing!=null?'peakzone_state.players':(defaultRating!=null?'gender_default':'not_found'),
+  };
 }
 function isDoubles(code:string){return code.endsWith('_doubles');}
 async function getProfileMap(db:any,ids:string[]){
@@ -195,8 +222,8 @@ async function handle(req:Request):Promise<Response>{
       const doubles=isDoubles(cat.code);if(doubles!==!!partnerId)return json(req,{error:doubles?'Nội dung đôi cần chọn đồng đội.':'Nội dung đơn không cần đồng đội.'},400);
       let partner:any=null;if(partnerId){if(partnerId===profile.id)return json(req,{error:'Không thể chọn chính mình làm đồng đội.'},400);const {data,error}=await db.from('pz_community_profiles').select('id,court_code,phone_hash,display_name,avatar_path').eq('id',partnerId).eq('court_code',court).maybeSingle();if(error)throw error;if(!data)return json(req,{error:'Không tìm thấy hồ sơ đồng đội tại PEAKZONE.'},404);partner=data;}
       const {count,error:countError}=await db.from('pz_tournament_registrations').select('id',{count:'exact',head:true}).eq('category_id',categoryId).in('status',['pending','approved']);if(countError)throw countError;if(Number(count||0)>=Number(cat.capacity))return json(req,{error:'Nội dung đã đủ số đội/vận động viên.'},409);
-      const dupr1=await duprForProfile(db,court,profile,cat.code.endsWith('_singles')?'singles':'doubles');
-      const dupr2=partner?await duprForProfile(db,court,partner,cat.code.endsWith('_singles')?'singles':'doubles'):null;
+      const dupr1=await duprForProfile(db,court,profile,cat.code.endsWith('_singles')?'singles':'doubles',cat.code);
+      const dupr2=partner?await duprForProfile(db,court,partner,cat.code.endsWith('_singles')?'singles':'doubles',cat.code):null;
       const teamName=safe(input.team_name,120)||(partner?`${profile.display_name} / ${partner.display_name}`:profile.display_name);
       const {data,error}=await db.from('pz_tournament_registrations').insert({category_id:categoryId,player_one_profile_id:profile.id,player_two_profile_id:partner?.id||null,team_name:teamName,status:'pending',dupr_at_registration:{player_one:dupr1,player_two:dupr2}}).select('*').single();
       if(error){if(/duplicate|already registered/i.test(error.message))return json(req,{error:'Bạn hoặc đồng đội đã đăng ký nội dung này.'},409);throw error;}
@@ -227,7 +254,7 @@ async function handle(req:Request):Promise<Response>{
       const {data:regs,error}=await db.from('pz_tournament_registrations').select('id,player_one_profile_id,player_two_profile_id,status').eq('category_id',categoryId).eq('status','approved');if(error)throw error;
       const ids=(regs||[]).flatMap((r:any)=>[r.player_one_profile_id,r.player_two_profile_id]).filter(Boolean);const {data:profiles,error:pe}=await db.from('pz_community_profiles').select('id,court_code,phone_hash').in('id',[...new Set(ids)]);if(pe)throw pe;
       const profileMap=new Map((profiles||[]).map((x:any)=>[x.id,x]));
-      for(const r of regs||[]){const p1=profileMap.get(r.player_one_profile_id),p2=r.player_two_profile_id?profileMap.get(r.player_two_profile_id):null;const mode=cat.code.endsWith('_singles')?'singles':'doubles';const s1=p1?await duprForProfile(db,court,p1,mode):null;const s2=p2?await duprForProfile(db,court,p2,mode):null;const snapshot={captured_at:new Date().toISOString(),player_one:s1,player_two:s2};const {error:ue}=await db.from('pz_tournament_registrations').update({dupr_snapshot:snapshot,updated_at:new Date().toISOString()}).eq('id',r.id);if(ue)throw ue;}
+      for(const r of regs||[]){const p1=profileMap.get(r.player_one_profile_id),p2=r.player_two_profile_id?profileMap.get(r.player_two_profile_id):null;const mode=cat.code.endsWith('_singles')?'singles':'doubles';const s1=p1?await duprForProfile(db,court,p1,mode,cat.code):null;const s2=p2?await duprForProfile(db,court,p2,mode,cat.code):null;const snapshot={captured_at:new Date().toISOString(),player_one:s1,player_two:s2};const {error:ue}=await db.from('pz_tournament_registrations').update({dupr_snapshot:snapshot,updated_at:new Date().toISOString()}).eq('id',r.id);if(ue)throw ue;}
       const {error:le}=await db.from('pz_tournament_categories').update({registration_locked:true}).eq('id',categoryId);if(le)throw le;return json(req,{ok:true,locked:true,approved_count:(regs||[]).length});
     }
     if(action==='draw_groups'){
