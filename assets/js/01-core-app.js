@@ -1325,7 +1325,27 @@
             state.rooms.push(room); selectedRoomId = room.id; addAuditLog('Tạo phòng ' + room.code); saveState(); closeModal('createRoomModal'); renderAll(); renderQuickRoomChips();
         }
 
-        function openAddPlayerModal(roomId) { document.getElementById('apRoomId').value = roomId || selectedRoomId; document.getElementById('addPlayerModal').classList.remove('hidden'); }
+        function applyPlayerDuprDefaultByGender() {
+            const gender = String(document.getElementById('apGender')?.value || 'U').toUpperCase();
+            const rating = gender === 'F' ? '2.00' : '2.50';
+            ['apDuprSingles', 'apDuprDoubles'].forEach(id => {
+                const input = document.getElementById(id);
+                if (input && input.dataset.pzAutoDefault !== '0') input.value = rating;
+            });
+        }
+        ['apDuprSingles', 'apDuprDoubles'].forEach(id => {
+            const input = document.getElementById(id);
+            if (input) input.addEventListener('input', () => { input.dataset.pzAutoDefault = '0'; });
+        });
+        function openAddPlayerModal(roomId) {
+            document.getElementById('apRoomId').value = roomId || selectedRoomId;
+            ['apDuprSingles', 'apDuprDoubles'].forEach(id => {
+                const input = document.getElementById(id);
+                if (input) input.dataset.pzAutoDefault = '1';
+            });
+            applyPlayerDuprDefaultByGender();
+            document.getElementById('addPlayerModal').classList.remove('hidden');
+        }
         async function handleAddPlayer(e) {
             e.preventDefault();
             const guest = isGuest();
@@ -1912,6 +1932,7 @@
                 x.lost += p.lost;
             });
             const canEdit = !isGuest() && !isSpectator() && !!session.role;
+            const canDeleteAthlete = session.role === 'admin';
             tbody.innerHTML = Object.values(people).map(x => {
                 const safeK = esc(x.k).replace(/'/g, '&#39;');
                 const safeN = esc(x.name).replace(/'/g, '&#39;');
@@ -1930,8 +1951,27 @@
                     <td class="py-2 px-3 text-center">${duprCell}</td>
                     <td class="py-2 px-3 text-center">${x.played}</td>
                     <td class="py-2 px-3 text-center">+${x.won}/-${x.lost}</td>
+                    <td class="py-2 px-3 text-center">${canDeleteAthlete ? `<button type="button" onclick="deleteAthleteFromVenue('${safeK}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-400/25 text-rose-300 text-[10px] font-bold whitespace-nowrap">🗑 Xóa</button>` : '<span class="text-slate-600">—</span>'}</td>
                 </tr>`;
             }).join('') || '<tr><td colspan="6" class="py-6 text-center text-xs text-slate-500">Chưa có dữ liệu vận động viên.</td></tr>';
+        }
+
+        function deleteAthleteFromVenue(key) {
+            if (session.role !== 'admin') { toast('Chỉ chủ sân mới có quyền xóa vận động viên.', 'error'); return; }
+            const targets = (state.players || []).filter(p => playerKey(p) === key);
+            if (!targets.length) { toast('Không tìm thấy vận động viên trong danh sách.', 'error'); renderAthletes(); return; }
+            const busy = busyPlayerIds();
+            if (targets.some(p => busy.has(p.id))) { toast('Vận động viên đang trong trận. Hãy kết thúc hoặc hủy trận trước khi xóa.', 'error'); return; }
+            const first = targets[0];
+            const rooms = [...new Set(targets.map(p => getRoom(p.roomId)?.code).filter(Boolean))];
+            const historyCount = targets.reduce((sum, p) => sum + Math.max(0, Number(p.playedCount || 0)), 0);
+            const question = `Xóa vận động viên "${first.name}" khỏi danh sách sân?\n• Số bản ghi phòng sẽ xóa: ${targets.length}\n• Phòng: ${rooms.join(', ') || 'Không xác định'}\n• Số trận đã ghi nhận: ${historyCount}\n\nDoanh thu/công nợ còn lại sẽ được kết chuyển vào sổ ca; thao tác xóa hồ sơ khỏi danh sách không thể hoàn tác.`;
+            if (!confirm(question)) return;
+            targets.forEach(carryOutPlayer);
+            const ids = new Set(targets.map(p => p.id));
+            state.players = (state.players || []).filter(p => !ids.has(p.id));
+            addAuditLog(`Chủ sân xóa vận động viên ${first.name} khỏi danh sách (${rooms.join(', ') || 'sân'}).`);
+            saveState(); renderAll(); toast(`Đã xóa ${first.name} khỏi danh sách vận động viên.`, 'success');
         }
 
         function editAthleteDupr(key, name, currentDupr, mode = 'doubles') {
@@ -3812,7 +3852,8 @@
             const raw = isSingles ? p?.duprSingles : p?.duprDoubles;
             if (Number.isFinite(Number(raw)) && Number(raw) >= 2.0 && Number(raw) <= 8.0) return Number(raw);
             if (Number.isFinite(Number(p?.dupr)) && Number(p.dupr) >= 1.5 && Number(p.dupr) <= 8.0) return Number(p.dupr);
-            const lvl = String((p && p.level) || '').toLowerCase();
+            const gender = String(p?.gender || p?.sex || '').trim().toLowerCase();
+            if (['f', 'female', 'woman', 'women', 'nu', 'nữ', '2'].includes(gender)) return 2.0;
             return 2.5;
         }
 

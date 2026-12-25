@@ -222,59 +222,6 @@
     const w = window.open('', '_blank', 'width=520,height=760');
     if (!w) { toast('Trình duyệt chặn cửa sổ in. Hãy cho phép pop-up.', 'error'); return; }
     w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Phiếu chốt ca</title><style>body{font:13px Arial;margin:20px;color:#000}table{width:100%;border-collapse:collapse}td,th{padding:4px 6px;border-bottom:1px solid #ddd}.sig{display:flex;justify-content:space-between;margin-top:40px;text-align:center}</style></head><body><table>${body}</table><div class="sig"><div>Người chốt ca<br><br><br>.....................</div><div>Chủ sân / Kế toán<br><br><br>.....................</div></div>
-
-<!-- PEAKZONE GLOBAL NAVY + EMERALD THEME: same palette on desktop and mobile -->
-<style id="pz-global-screenshot-theme-v1">
-:root {
-  --bg-main:#0f172a !important;
-  --bg-sidebar:#0f172a !important;
-  --bg-card:#40516a !important;
-  --border-color:#334155 !important;
-  --accent-lime:#10a582 !important;
-  --accent-emerald:#10a582 !important;
-  --accent-cyan:#22d3ee !important;
-  color-scheme:dark;
-}
-html, body { background:#0f172a !important; color:#e2e8f0 !important; }
-.pz-card, .pz-sidebar { background-color:#40516a !important; border-color:#334155 !important; }
-.pz-btn-lime, .pz-btn-lime:hover {
-  background:#109f7d !important; color:#f0fdfa !important; border-color:#20b99a !important;
-}
-.pz-btn-sub { background:#40516a !important; border-color:#334155 !important; color:#e2e8f0 !important; }
-.pz-nav-item.active { background:rgba(16,165,130,.16) !important; border-color:rgba(16,185,150,.42) !important; color:#6ee7c2 !important; }
-/* Main Tailwind surface colors: keep all sections on the same dark navy palette. */
-[class~="bg-slate-950"], [class~="bg-gray-950"], [class~="bg-zinc-950"], [class~="bg-neutral-950"] { background-color:#0f172a !important; }
-[class~="bg-slate-900"], [class~="bg-gray-900"], [class~="bg-zinc-900"], [class~="bg-neutral-900"] { background-color:#40516a !important; }
-[class~="bg-slate-800"], [class~="bg-gray-800"], [class~="bg-zinc-800"], [class~="bg-neutral-800"] { background-color:#223149 !important; }
-[class~="border-slate-800"], [class~="border-slate-700"], [class~="border-gray-800"], [class~="border-gray-700"] { border-color:#334155 !important; }
-/* Common lime/emerald action buttons become the emerald green shown in the reference. */
-button[class*="bg-lime-"], button[class*="bg-emerald-"], a[class*="bg-lime-"], a[class*="bg-emerald-"] { background-color:#109f7d !important; color:#f0fdfa !important; }
-/* Restore dark guest settings panel; remove the old white-only contrast patch. */
-#guestConfigSection { background:#40516a !important; color:#e2e8f0 !important; border-color:#334155 !important; }
-#guestConfigSection h3, #guestConfigSection label, #guestConfigSection label span,
-#guestConfigSection .grid + div, #guestConfigSection .grid + div div,
-#guestConfigSection .grid + div span, #guestConfigSection .space-y-2 > div > span { color:#cbd5e1 !important; }
-#guestConfigSection .grid, #guestConfigSection .grid + div, #guestConfigSection #activeGuestSessionsList { background:#172438 !important; border-color:#334155 !important; }
-#guestConfigSection input[type="number"] { background:#0b1220 !important; color:#e2e8f0 !important; border-color:#475569 !important; }
-#guestConfigSection button[onclick="saveGuestConfig()"] { background:#109f7d !important; color:#fff !important; border-color:#20b99a !important; }
-/* Dark navy leaderboard and activity cards on both desktop and mobile. */
-#rankBody > *, #lbNhBody > *, #lbPerfMobileList > *, #lbNhMobileList > * {
-  background:#40516a !important; background-image:none !important;
-  color:#e2e8f0 !important; border-color:#334155 !important;
-  box-shadow:0 5px 14px rgba(0,0,0,.14) !important;
-}
-#rankBody *, #lbNhBody *, #lbPerfMobileList *, #lbNhMobileList * { text-shadow:none !important; }
-#rankBody .text-slate-400, #rankBody .text-slate-500, #lbNhBody .text-slate-400,
-#lbNhBody .text-slate-500, #lbPerfMobileList .text-slate-400,
-#lbPerfMobileList .text-slate-500, #lbNhMobileList .text-slate-400,
-#lbNhMobileList .text-slate-500 { color:#94a3b8 !important; }
-/* Ensure the palette is identical at every viewport width. */
-@media (max-width:767px) {
-  html, body { background:#0f172a !important; }
-  .pz-card, .pz-sidebar { background-color:#40516a !important; border-color:#334155 !important; }
-}
-</style>
-
 </body></html>`);
     w.document.close(); w.onload = () => { try { w.focus(); w.print(); } catch (e) {} };
   };
@@ -286,59 +233,6 @@ button[class*="bg-lime-"], button[class*="bg-emerald-"], a[class*="bg-lime-"], a
     const s = state.shifts.find(x => x.id === id); if (!s) return;
     const t = shiftRows(s).map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('');
     downloadXls(`<html><head><meta charset="utf-8"></head><body><table border="1">${t}</table>
-
-<!-- PEAKZONE GLOBAL NAVY + EMERALD THEME: same palette on desktop and mobile -->
-<style id="pz-global-screenshot-theme-v1">
-:root {
-  --bg-main:#0f172a !important;
-  --bg-sidebar:#0f172a !important;
-  --bg-card:#40516a !important;
-  --border-color:#334155 !important;
-  --accent-lime:#10a582 !important;
-  --accent-emerald:#10a582 !important;
-  --accent-cyan:#22d3ee !important;
-  color-scheme:dark;
-}
-html, body { background:#0f172a !important; color:#e2e8f0 !important; }
-.pz-card, .pz-sidebar { background-color:#40516a !important; border-color:#334155 !important; }
-.pz-btn-lime, .pz-btn-lime:hover {
-  background:#109f7d !important; color:#f0fdfa !important; border-color:#20b99a !important;
-}
-.pz-btn-sub { background:#40516a !important; border-color:#334155 !important; color:#e2e8f0 !important; }
-.pz-nav-item.active { background:rgba(16,165,130,.16) !important; border-color:rgba(16,185,150,.42) !important; color:#6ee7c2 !important; }
-/* Main Tailwind surface colors: keep all sections on the same dark navy palette. */
-[class~="bg-slate-950"], [class~="bg-gray-950"], [class~="bg-zinc-950"], [class~="bg-neutral-950"] { background-color:#0f172a !important; }
-[class~="bg-slate-900"], [class~="bg-gray-900"], [class~="bg-zinc-900"], [class~="bg-neutral-900"] { background-color:#40516a !important; }
-[class~="bg-slate-800"], [class~="bg-gray-800"], [class~="bg-zinc-800"], [class~="bg-neutral-800"] { background-color:#223149 !important; }
-[class~="border-slate-800"], [class~="border-slate-700"], [class~="border-gray-800"], [class~="border-gray-700"] { border-color:#334155 !important; }
-/* Common lime/emerald action buttons become the emerald green shown in the reference. */
-button[class*="bg-lime-"], button[class*="bg-emerald-"], a[class*="bg-lime-"], a[class*="bg-emerald-"] { background-color:#109f7d !important; color:#f0fdfa !important; }
-/* Restore dark guest settings panel; remove the old white-only contrast patch. */
-#guestConfigSection { background:#40516a !important; color:#e2e8f0 !important; border-color:#334155 !important; }
-#guestConfigSection h3, #guestConfigSection label, #guestConfigSection label span,
-#guestConfigSection .grid + div, #guestConfigSection .grid + div div,
-#guestConfigSection .grid + div span, #guestConfigSection .space-y-2 > div > span { color:#cbd5e1 !important; }
-#guestConfigSection .grid, #guestConfigSection .grid + div, #guestConfigSection #activeGuestSessionsList { background:#172438 !important; border-color:#334155 !important; }
-#guestConfigSection input[type="number"] { background:#0b1220 !important; color:#e2e8f0 !important; border-color:#475569 !important; }
-#guestConfigSection button[onclick="saveGuestConfig()"] { background:#109f7d !important; color:#fff !important; border-color:#20b99a !important; }
-/* Dark navy leaderboard and activity cards on both desktop and mobile. */
-#rankBody > *, #lbNhBody > *, #lbPerfMobileList > *, #lbNhMobileList > * {
-  background:#40516a !important; background-image:none !important;
-  color:#e2e8f0 !important; border-color:#334155 !important;
-  box-shadow:0 5px 14px rgba(0,0,0,.14) !important;
-}
-#rankBody *, #lbNhBody *, #lbPerfMobileList *, #lbNhMobileList * { text-shadow:none !important; }
-#rankBody .text-slate-400, #rankBody .text-slate-500, #lbNhBody .text-slate-400,
-#lbNhBody .text-slate-500, #lbPerfMobileList .text-slate-400,
-#lbPerfMobileList .text-slate-500, #lbNhMobileList .text-slate-400,
-#lbNhMobileList .text-slate-500 { color:#94a3b8 !important; }
-/* Ensure the palette is identical at every viewport width. */
-@media (max-width:767px) {
-  html, body { background:#0f172a !important; }
-  .pz-card, .pz-sidebar { background-color:#40516a !important; border-color:#334155 !important; }
-}
-</style>
-
 </body></html>`, 'chot-ca-' + dayKeyOf(s.ts || Date.now()) + '.xls');
   };
   window.pzExportAllShiftsXls = function () {
@@ -347,59 +241,6 @@ button[class*="bg-lime-"], button[class*="bg-emerald-"], a[class*="bg-lime-"], a
     const rows = state.shifts.map(s => { const x = s.src || {}; return [s.time, s.revenue, x.room ?? s.revenue, x.booking ?? 0, x.membership ?? 0, s.collected, s.transfer ?? '', s.cashIn ?? '', s.expenses ?? 0, s.net ?? '', s.cashExpected ?? '', s.cashCounted ?? '', s.cashDiff ?? '', s.locked ? 'Khóa' : '', s.note || '']; });
     const t = [head, ...rows].map((r, i) => `<tr>${r.map(v => i ? `<td>${esc(v)}</td>` : `<th>${esc(v)}</th>`).join('')}</tr>`).join('');
     downloadXls(`<html><head><meta charset="utf-8"></head><body><table border="1">${t}</table>
-
-<!-- PEAKZONE GLOBAL NAVY + EMERALD THEME: same palette on desktop and mobile -->
-<style id="pz-global-screenshot-theme-v1">
-:root {
-  --bg-main:#0f172a !important;
-  --bg-sidebar:#0f172a !important;
-  --bg-card:#40516a !important;
-  --border-color:#334155 !important;
-  --accent-lime:#10a582 !important;
-  --accent-emerald:#10a582 !important;
-  --accent-cyan:#22d3ee !important;
-  color-scheme:dark;
-}
-html, body { background:#0f172a !important; color:#e2e8f0 !important; }
-.pz-card, .pz-sidebar { background-color:#40516a !important; border-color:#334155 !important; }
-.pz-btn-lime, .pz-btn-lime:hover {
-  background:#109f7d !important; color:#f0fdfa !important; border-color:#20b99a !important;
-}
-.pz-btn-sub { background:#40516a !important; border-color:#334155 !important; color:#e2e8f0 !important; }
-.pz-nav-item.active { background:rgba(16,165,130,.16) !important; border-color:rgba(16,185,150,.42) !important; color:#6ee7c2 !important; }
-/* Main Tailwind surface colors: keep all sections on the same dark navy palette. */
-[class~="bg-slate-950"], [class~="bg-gray-950"], [class~="bg-zinc-950"], [class~="bg-neutral-950"] { background-color:#0f172a !important; }
-[class~="bg-slate-900"], [class~="bg-gray-900"], [class~="bg-zinc-900"], [class~="bg-neutral-900"] { background-color:#40516a !important; }
-[class~="bg-slate-800"], [class~="bg-gray-800"], [class~="bg-zinc-800"], [class~="bg-neutral-800"] { background-color:#223149 !important; }
-[class~="border-slate-800"], [class~="border-slate-700"], [class~="border-gray-800"], [class~="border-gray-700"] { border-color:#334155 !important; }
-/* Common lime/emerald action buttons become the emerald green shown in the reference. */
-button[class*="bg-lime-"], button[class*="bg-emerald-"], a[class*="bg-lime-"], a[class*="bg-emerald-"] { background-color:#109f7d !important; color:#f0fdfa !important; }
-/* Restore dark guest settings panel; remove the old white-only contrast patch. */
-#guestConfigSection { background:#40516a !important; color:#e2e8f0 !important; border-color:#334155 !important; }
-#guestConfigSection h3, #guestConfigSection label, #guestConfigSection label span,
-#guestConfigSection .grid + div, #guestConfigSection .grid + div div,
-#guestConfigSection .grid + div span, #guestConfigSection .space-y-2 > div > span { color:#cbd5e1 !important; }
-#guestConfigSection .grid, #guestConfigSection .grid + div, #guestConfigSection #activeGuestSessionsList { background:#172438 !important; border-color:#334155 !important; }
-#guestConfigSection input[type="number"] { background:#0b1220 !important; color:#e2e8f0 !important; border-color:#475569 !important; }
-#guestConfigSection button[onclick="saveGuestConfig()"] { background:#109f7d !important; color:#fff !important; border-color:#20b99a !important; }
-/* Dark navy leaderboard and activity cards on both desktop and mobile. */
-#rankBody > *, #lbNhBody > *, #lbPerfMobileList > *, #lbNhMobileList > * {
-  background:#40516a !important; background-image:none !important;
-  color:#e2e8f0 !important; border-color:#334155 !important;
-  box-shadow:0 5px 14px rgba(0,0,0,.14) !important;
-}
-#rankBody *, #lbNhBody *, #lbPerfMobileList *, #lbNhMobileList * { text-shadow:none !important; }
-#rankBody .text-slate-400, #rankBody .text-slate-500, #lbNhBody .text-slate-400,
-#lbNhBody .text-slate-500, #lbPerfMobileList .text-slate-400,
-#lbPerfMobileList .text-slate-500, #lbNhMobileList .text-slate-400,
-#lbNhMobileList .text-slate-500 { color:#94a3b8 !important; }
-/* Ensure the palette is identical at every viewport width. */
-@media (max-width:767px) {
-  html, body { background:#0f172a !important; }
-  .pz-card, .pz-sidebar { background-color:#40516a !important; border-color:#334155 !important; }
-}
-</style>
-
 </body></html>`, 'lich-su-chot-ca-' + dayKeyOf(Date.now()) + '.xls');
   };
 
