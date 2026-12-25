@@ -1,12 +1,39 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
-const ORIGINS = new Set(['https://xevesanvantri.netlify.app','capacitor://localhost','http://localhost','https://localhost']);
-const headersFor = (req: Request) => ({
-  'Access-Control-Allow-Origin': ORIGINS.has(req.headers.get('origin') || '') ? (req.headers.get('origin') || 'https://xevesanvantri.netlify.app') : 'https://xevesanvantri.netlify.app',
-  'Access-Control-Allow-Headers':'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods':'POST, OPTIONS',
-  'Vary':'Origin'
-});
+const DEFAULT_ORIGIN = 'https://xevesanvantri.netlify.app';
+const FIXED_ORIGINS = new Set([
+  DEFAULT_ORIGIN,
+  'capacitor://localhost',
+  'http://localhost',
+  'https://localhost',
+  'http://127.0.0.1',
+  'https://127.0.0.1',
+]);
+function allowedOrigin(origin: string): boolean {
+  if (!origin) return false;
+  if (FIXED_ORIGINS.has(origin)) return true;
+  // Permit Netlify deploy-preview and branch-deploy URLs for this same site.
+  try {
+    const u = new URL(origin);
+    if (u.protocol === 'https:' && /^(?:[a-z0-9-]+--)?xevesanvantri\.netlify\.app$/i.test(u.hostname)) return true;
+  } catch (_) { return false; }
+  // Add any production/custom domain here through Supabase Edge Function secret:
+  // PZ_ALLOWED_ORIGINS="https://your-domain.example,https://www.your-domain.example"
+  const configured = (Deno.env.get('PZ_ALLOWED_ORIGINS') || '')
+    .split(',').map(x => x.trim().replace(/\/$/, '')).filter(Boolean);
+  return configured.includes(origin.replace(/\/$/, ''));
+}
+function headersFor(req: Request) {
+  const origin = req.headers.get('origin') || '';
+  const allowOrigin = allowedOrigin(origin) ? origin : DEFAULT_ORIGIN;
+  return {
+    'Access-Control-Allow-Origin': allowOrigin,
+    'Access-Control-Allow-Headers':'authorization, x-client-info, apikey, content-type, x-supabase-api-version',
+    'Access-Control-Allow-Methods':'POST, OPTIONS',
+    'Access-Control-Max-Age':'86400',
+    'Vary':'Origin'
+  };
+}
 const json = (req: Request, body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers:{...headersFor(req),'Content-Type':'application/json'} });
 const enc = new TextEncoder();
 const digits = (v: unknown) => String(v || '').replace(/\D/g,'');
@@ -150,7 +177,7 @@ function makeStandings(group:any,entries:any[],matches:any[],regMap:Map<string,a
 function nextPower(n:number){let p=1;while(p<n)p*=2;return p;}
 function groupLabel(index:number){let n=index+1,label='';while(n>0){const r=(n-1)%26;label=String.fromCharCode(65+r)+label;n=Math.floor((n-1)/26);}return label;}
 async function handle(req:Request):Promise<Response>{
-  if(req.method==='OPTIONS')return new Response('ok',{headers:headersFor(req)});
+  if(req.method==='OPTIONS')return new Response(null,{status:204,headers:headersFor(req)});
   if(req.method!=='POST')return json(req,{error:'Method not allowed'},405);
   try{
     const url=Deno.env.get('SUPABASE_URL')||'',key=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')||'';
