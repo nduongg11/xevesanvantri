@@ -27,7 +27,7 @@ for (const text of [
   'function participantProgressMarkup(detail)',
   'activePublicTab=\'overview\';await refreshCurrent();',
   'Đã gửi đăng ký thành công. Trạng thái hiện tại: chờ chủ sân duyệt.',
-  "['overview','registrations']"
+  "['overview','registrations','profiles']"
 ]) {
   if (!js.includes(text)) throw new Error(`Tournament separation feature missing: ${text}`);
 }

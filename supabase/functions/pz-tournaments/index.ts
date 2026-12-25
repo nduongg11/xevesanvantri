@@ -102,6 +102,7 @@ async function duprForProfile(db:any,court:string,profile:any,mode:'singles'|'do
   const defaultRating=gender==='female'?2.0:(gender==='male'?2.5:null);
   const selected=existing ?? defaultRating;
   return {
+    general,
     singles,
     doubles,
     selected,
@@ -180,6 +181,25 @@ async function handle(req:Request):Promise<Response>{
     }
     else return json(req,{error:'Bạn cần đăng nhập tài khoản PEAKZONE còn hiệu lực để sử dụng Giải đấu. Không cần đang ở Sảnh chờ hoặc Trà đá.'},401);
 
+    if(action==='my_profile'){
+      if(owner||!profile)return json(req,{error:'Hồ sơ cá nhân chỉ dành cho tài khoản người chơi.'},403);
+      const rating=await duprForProfile(db,court,profile,'singles');
+      const genderLabel=rating.gender==='female'?'Nữ':(rating.gender==='male'?'Nam':'Chưa cập nhật');
+      const defaultRating=rating.gender==='female'?2.0:(rating.gender==='male'?2.5:null);
+      return json(req,{ok:true,profile:{
+        id:profile.id,
+        display_name:profile.display_name||auth?.member?.display_name||'Vận động viên',
+        avatar_url:publicUrl(db,profile.avatar_path),
+        gender:rating.gender||null,
+        gender_label:genderLabel,
+        dupr_general:rating.general,
+        dupr_singles:rating.singles,
+        dupr_doubles:rating.doubles,
+        default_rating:defaultRating,
+        rating_source:rating.source,
+        updated_at:new Date().toISOString()
+      }});
+    }
     if(action==='list'){
       let q=db.from('pz_tournaments').select('id,name,cover_path,description,starts_at,venue,registration_deadline,fee,capacity,format,status,prize,published,created_at').eq('court_code',court).order('starts_at',{ascending:false});
       if(!owner)q=q.eq('published',true).neq('status','draft');

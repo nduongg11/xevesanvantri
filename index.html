@@ -1211,7 +1211,7 @@ body.pz-guest-mode #guestHomeCard .pz-guest-action-exit .pz-guest-action-copy b 
                 <section id="tab-athletes" class="hidden space-y-5">
                     <div class="pz-card p-4 sm:p-5 overflow-x-auto">
                         <table class="w-full text-left border-collapse min-w-[700px]">
-                            <thead><tr class="border-y border-[#40516a] text-[11px] text-slate-400 uppercase"><th class="py-2 px-3">Họ tên</th><th class="py-2 px-3">SĐT</th><th class="py-2 px-3">Trình độ</th><th class="py-2 px-3 text-center">Điểm DUPR</th><th class="py-2 px-3 text-center">Trận</th><th class="py-2 px-3 text-center">Húp/Nộp</th></tr></thead>
+                            <thead><tr class="border-y border-[#40516a] text-[11px] text-slate-400 uppercase"><th class="py-2 px-3">Họ tên</th><th class="py-2 px-3">SĐT</th><th class="py-2 px-3">Trình độ</th><th class="py-2 px-3 text-center">Điểm DUPR</th><th class="py-2 px-3 text-center">Trận</th><th class="py-2 px-3 text-center">Húp/Nộp</th><th class="py-2 px-3 text-center">Thao tác</th></tr></thead>
                             <tbody id="athletesTableBody" class="divide-y divide-[#40516a]/70 text-sm"></tbody>
                         </table>
                     </div>
@@ -1945,10 +1945,10 @@ body.pz-guest-mode #guestHomeCard .pz-guest-action-exit .pz-guest-action-copy b 
                 </div>
                 <div class="grid grid-cols-2 gap-2">
                     <div class="grid grid-cols-2 gap-1.5">
-                        <input type="number" id="apDuprSingles" step="0.001" min="2.0" max="8.0" placeholder="Đơn (mặc định 2.5)" value="2.5" class="w-full px-2 py-2 rounded-lg bg-[#142238] border border-[#40516a] text-amber-300 font-mono text-xs" title="DUPR Đơn (Singles)">
-                        <input type="number" id="apDuprDoubles" step="0.001" min="2.0" max="8.0" placeholder="Đôi (mặc định 2.5)" value="2.5" class="w-full px-2 py-2 rounded-lg bg-[#142238] border border-[#40516a] text-[#22d3ee] font-mono text-xs" title="DUPR Đôi (Doubles)">
+                        <input type="number" id="apDuprSingles" data-pz-auto-default="1" step="0.001" min="2.0" max="8.0" placeholder="Đơn (nam 2.5 · nữ 2.0)" value="2.5" class="w-full px-2 py-2 rounded-lg bg-[#142238] border border-[#40516a] text-amber-300 font-mono text-xs" title="DUPR Đơn (Singles)">
+                        <input type="number" id="apDuprDoubles" data-pz-auto-default="1" step="0.001" min="2.0" max="8.0" placeholder="Đôi (nam 2.5 · nữ 2.0)" value="2.5" class="w-full px-2 py-2 rounded-lg bg-[#142238] border border-[#40516a] text-[#22d3ee] font-mono text-xs" title="DUPR Đôi (Doubles)">
                     </div>
-                    <select id="apGender" class="px-3 py-2 rounded-lg bg-[#142238] border border-[#40516a] text-white text-xs"><option value="U">Giới tính (Chưa chọn)</option><option value="M">Nam</option><option value="F">Nữ</option></select>
+                    <select id="apGender" onchange="applyPlayerDuprDefaultByGender()" class="px-3 py-2 rounded-lg bg-[#142238] border border-[#40516a] text-white text-xs"><option value="U">Giới tính (Chưa chọn)</option><option value="M">Nam</option><option value="F">Nữ</option></select>
                 </div>
                 <input type="text" id="apGroup" placeholder="Nhóm người chơi (tùy chọn, vd: Cố định, VIP, Đội 1)" class="w-full px-3 py-2 rounded-lg bg-[#142238] border border-[#40516a] text-white text-xs">
                 <button type="submit" class="w-full pz-btn-lime py-2 rounded-lg text-xs">Xác nhận đăng ký</button>
@@ -3577,7 +3577,27 @@ body.pz-guest-mode #guestHomeCard .pz-guest-action-exit .pz-guest-action-copy b 
             state.rooms.push(room); selectedRoomId = room.id; addAuditLog('Tạo phòng ' + room.code); saveState(); closeModal('createRoomModal'); renderAll(); renderQuickRoomChips();
         }
 
-        function openAddPlayerModal(roomId) { document.getElementById('apRoomId').value = roomId || selectedRoomId; document.getElementById('addPlayerModal').classList.remove('hidden'); }
+        function applyPlayerDuprDefaultByGender() {
+            const gender = String(document.getElementById('apGender')?.value || 'U').toUpperCase();
+            const rating = gender === 'F' ? '2.00' : '2.50';
+            ['apDuprSingles', 'apDuprDoubles'].forEach(id => {
+                const input = document.getElementById(id);
+                if (input && input.dataset.pzAutoDefault !== '0') input.value = rating;
+            });
+        }
+        ['apDuprSingles', 'apDuprDoubles'].forEach(id => {
+            const input = document.getElementById(id);
+            if (input) input.addEventListener('input', () => { input.dataset.pzAutoDefault = '0'; });
+        });
+        function openAddPlayerModal(roomId) {
+            document.getElementById('apRoomId').value = roomId || selectedRoomId;
+            ['apDuprSingles', 'apDuprDoubles'].forEach(id => {
+                const input = document.getElementById(id);
+                if (input) input.dataset.pzAutoDefault = '1';
+            });
+            applyPlayerDuprDefaultByGender();
+            document.getElementById('addPlayerModal').classList.remove('hidden');
+        }
         async function handleAddPlayer(e) {
             e.preventDefault();
             const guest = isGuest();
@@ -4225,6 +4245,7 @@ body.pz-guest-mode #guestHomeCard .pz-guest-action-exit .pz-guest-action-copy b 
                 x.lost += p.lost;
             });
             const canEdit = !isGuest() && !isSpectator() && !!session.role;
+            const canDeleteAthlete = session.role === 'admin';
             tbody.innerHTML = Object.values(people).map(x => {
                 const safeK = esc(x.k).replace(/'/g, '&#39;');
                 const safeN = esc(x.name).replace(/'/g, '&#39;');
@@ -4243,8 +4264,36 @@ body.pz-guest-mode #guestHomeCard .pz-guest-action-exit .pz-guest-action-copy b 
                     <td class="py-2 px-3 text-center">${duprCell}</td>
                     <td class="py-2 px-3 text-center">${x.played}</td>
                     <td class="py-2 px-3 text-center">+${x.won}/-${x.lost}</td>
+                    <td class="py-2 px-3 text-center">${canDeleteAthlete ? `<button type="button" onclick="deleteAthleteFromVenue('${safeK}')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-400/25 text-rose-300 text-[10px] font-bold whitespace-nowrap">🗑 Xóa</button>` : '<span class="text-slate-600">—</span>'}</td>
                 </tr>`;
-            }).join('') || '<tr><td colspan="6" class="py-6 text-center text-xs text-slate-500">Chưa có dữ liệu vận động viên.</td></tr>';
+            }).join('') || '<tr><td colspan="7" class="py-6 text-center text-xs text-slate-500">Chưa có dữ liệu vận động viên.</td></tr>';
+        }
+
+        function deleteAthleteFromVenue(key) {
+            if (session.role !== 'admin') { toast('Chỉ chủ sân mới có quyền xóa vận động viên.', 'error'); return; }
+            const targets = (state.players || []).filter(p => playerKey(p) === key);
+            if (!targets.length) { toast('Không tìm thấy vận động viên trong danh sách.', 'error'); renderAthletes(); return; }
+            const busy = busyPlayerIds();
+            if (targets.some(p => busy.has(p.id))) {
+                toast('Vận động viên đang trong trận. Hãy kết thúc hoặc hủy trận trước khi xóa.', 'error');
+                return;
+            }
+            const first = targets[0];
+            const rooms = [...new Set(targets.map(p => getRoom(p.roomId)?.code).filter(Boolean))];
+            const historyCount = targets.reduce((sum, p) => sum + Math.max(0, Number(p.playedCount || 0)), 0);
+            const question = `Xóa vận động viên "${first.name}" khỏi danh sách sân?\n` +
+                `• Số bản ghi phòng sẽ xóa: ${targets.length}\n` +
+                `• Phòng: ${rooms.join(', ') || 'Không xác định'}\n` +
+                `• Số trận đã ghi nhận: ${historyCount}\n\n` +
+                'Doanh thu/công nợ còn lại sẽ được kết chuyển vào sổ ca; thao tác xóa hồ sơ khỏi danh sách không thể hoàn tác.';
+            if (!confirm(question)) return;
+            targets.forEach(carryOutPlayer);
+            const ids = new Set(targets.map(p => p.id));
+            state.players = (state.players || []).filter(p => !ids.has(p.id));
+            addAuditLog(`Chủ sân xóa vận động viên ${first.name} khỏi danh sách (${rooms.join(', ') || 'sân'}).`);
+            saveState();
+            renderAll();
+            toast(`Đã xóa ${first.name} khỏi danh sách vận động viên.`, 'success');
         }
 
         function editAthleteDupr(key, name, currentDupr, mode = 'doubles') {
@@ -6167,7 +6216,8 @@ body.pz-guest-mode #guestHomeCard .pz-guest-action-exit .pz-guest-action-copy b 
             const raw = isSingles ? p?.duprSingles : p?.duprDoubles;
             if (Number.isFinite(Number(raw)) && Number(raw) >= 2.0 && Number(raw) <= 8.0) return Number(raw);
             if (Number.isFinite(Number(p?.dupr)) && Number(p.dupr) >= 1.5 && Number(p.dupr) <= 8.0) return Number(p.dupr);
-            const lvl = String((p && p.level) || '').toLowerCase();
+            const gender = String(p?.gender || p?.sex || '').trim().toLowerCase();
+            if (['f', 'female', 'woman', 'women', 'nu', 'nữ', '2'].includes(gender)) return 2.0;
             return 2.5;
         }
 
@@ -10173,80 +10223,6 @@ pzAfter('renderAll',function(){if(owner())setTimeout(()=>{if(document.getElement
     const w = window.open('', '_blank', 'width=520,height=760');
     if (!w) { toast('Trình duyệt chặn cửa sổ in. Hãy cho phép pop-up.', 'error'); return; }
     w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Phiếu chốt ca</title><style>body{font:13px Arial;margin:20px;color:#000}table{width:100%;border-collapse:collapse}td,th{padding:4px 6px;border-bottom:1px solid #ddd}.sig{display:flex;justify-content:space-between;margin-top:40px;text-align:center}</style></head><body><table>${body}</table><div class="sig"><div>Người chốt ca<br><br><br>.....................</div><div>Chủ sân / Kế toán<br><br><br>.....................</div></div>
-
-<!-- PEAKZONE GLOBAL NAVY + EMERALD THEME: same palette on desktop and mobile -->
-<style id="pz-global-screenshot-theme-v1">
-:root {
-  --bg-main:#0f172a !important;
-  --bg-sidebar:#0f172a !important;
-  --bg-card:#40516a !important;
-  --border-color:#334155 !important;
-  --accent-lime:#10a582 !important;
-  --accent-emerald:#10a582 !important;
-  --accent-cyan:#22d3ee !important;
-  color-scheme:dark;
-}
-html, body { background:#0f172a !important; color:#e2e8f0 !important; }
-.pz-card, .pz-sidebar { background-color:#40516a !important; border-color:#334155 !important; }
-.pz-btn-lime, .pz-btn-lime:hover {
-  background:#109f7d !important; color:#f0fdfa !important; border-color:#20b99a !important;
-}
-.pz-btn-sub { background:#40516a !important; border-color:#334155 !important; color:#e2e8f0 !important; }
-.pz-nav-item.active { background:rgba(16,165,130,.16) !important; border-color:rgba(16,185,150,.42) !important; color:#6ee7c2 !important; }
-/* Main Tailwind surface colors: keep all sections on the same dark navy palette. */
-[class~="bg-slate-950"], [class~="bg-gray-950"], [class~="bg-zinc-950"], [class~="bg-neutral-950"] { background-color:#0f172a !important; }
-[class~="bg-slate-900"], [class~="bg-gray-900"], [class~="bg-zinc-900"], [class~="bg-neutral-900"] { background-color:#40516a !important; }
-[class~="bg-slate-800"], [class~="bg-gray-800"], [class~="bg-zinc-800"], [class~="bg-neutral-800"] { background-color:#223149 !important; }
-[class~="border-slate-800"], [class~="border-slate-700"], [class~="border-gray-800"], [class~="border-gray-700"] { border-color:#334155 !important; }
-/* Common lime/emerald action buttons become the emerald green shown in the reference. */
-button[class*="bg-lime-"], button[class*="bg-emerald-"], a[class*="bg-lime-"], a[class*="bg-emerald-"] { background-color:#109f7d !important; color:#f0fdfa !important; }
-/* Restore dark guest settings panel; remove the old white-only contrast patch. */
-#guestConfigSection { background:#40516a !important; color:#e2e8f0 !important; border-color:#334155 !important; }
-#guestConfigSection h3, #guestConfigSection label, #guestConfigSection label span,
-#guestConfigSection .grid + div, #guestConfigSection .grid + div div,
-#guestConfigSection .grid + div span, #guestConfigSection .space-y-2 > div > span { color:#cbd5e1 !important; }
-#guestConfigSection .grid, #guestConfigSection .grid + div, #guestConfigSection #activeGuestSessionsList { background:#172438 !important; border-color:#334155 !important; }
-#guestConfigSection input[type="number"] { background:#0b1220 !important; color:#e2e8f0 !important; border-color:#475569 !important; }
-#guestConfigSection button[onclick="saveGuestConfig()"] { background:#109f7d !important; color:#fff !important; border-color:#20b99a !important; }
-/* Dark navy leaderboard and activity cards on both desktop and mobile. */
-#rankBody > *, #lbNhBody > *, #lbPerfMobileList > *, #lbNhMobileList > * {
-  background:#40516a !important; background-image:none !important;
-  color:#e2e8f0 !important; border-color:#334155 !important;
-  box-shadow:0 5px 14px rgba(0,0,0,.14) !important;
-}
-#rankBody *, #lbNhBody *, #lbPerfMobileList *, #lbNhMobileList * { text-shadow:none !important; }
-#rankBody .text-slate-400, #rankBody .text-slate-500, #lbNhBody .text-slate-400,
-#lbNhBody .text-slate-500, #lbPerfMobileList .text-slate-400,
-#lbPerfMobileList .text-slate-500, #lbNhMobileList .text-slate-400,
-#lbNhMobileList .text-slate-500 { color:#94a3b8 !important; }
-/* Ensure the palette is identical at every viewport width. */
-@media (max-width:767px) {
-  html, body { background:#0f172a !important; }
-  .pz-card, .pz-sidebar { background-color:#40516a !important; border-color:#334155 !important; }
-}
-</style>
-
-
-<script id="pz-fixed-app-zoom-v1">
-(function () {
-  'use strict';
-  // Normal one-finger scrolling stays enabled; multi-touch zoom is disabled.
-  ['gesturestart', 'gesturechange', 'gestureend'].forEach(type => {
-    document.addEventListener(type, event => event.preventDefault(), { passive: false });
-  });
-  document.addEventListener('touchmove', event => {
-    if (event.touches && event.touches.length > 1) event.preventDefault();
-  }, { passive: false });
-  document.addEventListener('wheel', event => {
-    if (event.ctrlKey || event.metaKey) event.preventDefault();
-  }, { passive: false });
-  document.addEventListener('keydown', event => {
-    if ((event.ctrlKey || event.metaKey) && ['+', '=', '-', '0'].includes(event.key)) {
-      event.preventDefault();
-    }
-  }, true);
-})();
-</script>
 </body></html>`);
     w.document.close(); w.onload = () => { try { w.focus(); w.print(); } catch (e) {} };
   };
@@ -10258,59 +10234,6 @@ button[class*="bg-lime-"], button[class*="bg-emerald-"], a[class*="bg-lime-"], a
     const s = state.shifts.find(x => x.id === id); if (!s) return;
     const t = shiftRows(s).map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('');
     downloadXls(`<html><head><meta charset="utf-8"></head><body><table border="1">${t}</table>
-
-<!-- PEAKZONE GLOBAL NAVY + EMERALD THEME: same palette on desktop and mobile -->
-<style id="pz-global-screenshot-theme-v1">
-:root {
-  --bg-main:#0f172a !important;
-  --bg-sidebar:#0f172a !important;
-  --bg-card:#40516a !important;
-  --border-color:#334155 !important;
-  --accent-lime:#10a582 !important;
-  --accent-emerald:#10a582 !important;
-  --accent-cyan:#22d3ee !important;
-  color-scheme:dark;
-}
-html, body { background:#0f172a !important; color:#e2e8f0 !important; }
-.pz-card, .pz-sidebar { background-color:#40516a !important; border-color:#334155 !important; }
-.pz-btn-lime, .pz-btn-lime:hover {
-  background:#109f7d !important; color:#f0fdfa !important; border-color:#20b99a !important;
-}
-.pz-btn-sub { background:#40516a !important; border-color:#334155 !important; color:#e2e8f0 !important; }
-.pz-nav-item.active { background:rgba(16,165,130,.16) !important; border-color:rgba(16,185,150,.42) !important; color:#6ee7c2 !important; }
-/* Main Tailwind surface colors: keep all sections on the same dark navy palette. */
-[class~="bg-slate-950"], [class~="bg-gray-950"], [class~="bg-zinc-950"], [class~="bg-neutral-950"] { background-color:#0f172a !important; }
-[class~="bg-slate-900"], [class~="bg-gray-900"], [class~="bg-zinc-900"], [class~="bg-neutral-900"] { background-color:#40516a !important; }
-[class~="bg-slate-800"], [class~="bg-gray-800"], [class~="bg-zinc-800"], [class~="bg-neutral-800"] { background-color:#223149 !important; }
-[class~="border-slate-800"], [class~="border-slate-700"], [class~="border-gray-800"], [class~="border-gray-700"] { border-color:#334155 !important; }
-/* Common lime/emerald action buttons become the emerald green shown in the reference. */
-button[class*="bg-lime-"], button[class*="bg-emerald-"], a[class*="bg-lime-"], a[class*="bg-emerald-"] { background-color:#109f7d !important; color:#f0fdfa !important; }
-/* Restore dark guest settings panel; remove the old white-only contrast patch. */
-#guestConfigSection { background:#40516a !important; color:#e2e8f0 !important; border-color:#334155 !important; }
-#guestConfigSection h3, #guestConfigSection label, #guestConfigSection label span,
-#guestConfigSection .grid + div, #guestConfigSection .grid + div div,
-#guestConfigSection .grid + div span, #guestConfigSection .space-y-2 > div > span { color:#cbd5e1 !important; }
-#guestConfigSection .grid, #guestConfigSection .grid + div, #guestConfigSection #activeGuestSessionsList { background:#172438 !important; border-color:#334155 !important; }
-#guestConfigSection input[type="number"] { background:#0b1220 !important; color:#e2e8f0 !important; border-color:#475569 !important; }
-#guestConfigSection button[onclick="saveGuestConfig()"] { background:#109f7d !important; color:#fff !important; border-color:#20b99a !important; }
-/* Dark navy leaderboard and activity cards on both desktop and mobile. */
-#rankBody > *, #lbNhBody > *, #lbPerfMobileList > *, #lbNhMobileList > * {
-  background:#40516a !important; background-image:none !important;
-  color:#e2e8f0 !important; border-color:#334155 !important;
-  box-shadow:0 5px 14px rgba(0,0,0,.14) !important;
-}
-#rankBody *, #lbNhBody *, #lbPerfMobileList *, #lbNhMobileList * { text-shadow:none !important; }
-#rankBody .text-slate-400, #rankBody .text-slate-500, #lbNhBody .text-slate-400,
-#lbNhBody .text-slate-500, #lbPerfMobileList .text-slate-400,
-#lbPerfMobileList .text-slate-500, #lbNhMobileList .text-slate-400,
-#lbNhMobileList .text-slate-500 { color:#94a3b8 !important; }
-/* Ensure the palette is identical at every viewport width. */
-@media (max-width:767px) {
-  html, body { background:#0f172a !important; }
-  .pz-card, .pz-sidebar { background-color:#40516a !important; border-color:#334155 !important; }
-}
-</style>
-
 </body></html>`, 'chot-ca-' + dayKeyOf(s.ts || Date.now()) + '.xls');
   };
   window.pzExportAllShiftsXls = function () {
@@ -10319,59 +10242,6 @@ button[class*="bg-lime-"], button[class*="bg-emerald-"], a[class*="bg-lime-"], a
     const rows = state.shifts.map(s => { const x = s.src || {}; return [s.time, s.revenue, x.room ?? s.revenue, x.booking ?? 0, x.membership ?? 0, s.collected, s.transfer ?? '', s.cashIn ?? '', s.expenses ?? 0, s.net ?? '', s.cashExpected ?? '', s.cashCounted ?? '', s.cashDiff ?? '', s.locked ? 'Khóa' : '', s.note || '']; });
     const t = [head, ...rows].map((r, i) => `<tr>${r.map(v => i ? `<td>${esc(v)}</td>` : `<th>${esc(v)}</th>`).join('')}</tr>`).join('');
     downloadXls(`<html><head><meta charset="utf-8"></head><body><table border="1">${t}</table>
-
-<!-- PEAKZONE GLOBAL NAVY + EMERALD THEME: same palette on desktop and mobile -->
-<style id="pz-global-screenshot-theme-v1">
-:root {
-  --bg-main:#0f172a !important;
-  --bg-sidebar:#0f172a !important;
-  --bg-card:#40516a !important;
-  --border-color:#334155 !important;
-  --accent-lime:#10a582 !important;
-  --accent-emerald:#10a582 !important;
-  --accent-cyan:#22d3ee !important;
-  color-scheme:dark;
-}
-html, body { background:#0f172a !important; color:#e2e8f0 !important; }
-.pz-card, .pz-sidebar { background-color:#40516a !important; border-color:#334155 !important; }
-.pz-btn-lime, .pz-btn-lime:hover {
-  background:#109f7d !important; color:#f0fdfa !important; border-color:#20b99a !important;
-}
-.pz-btn-sub { background:#40516a !important; border-color:#334155 !important; color:#e2e8f0 !important; }
-.pz-nav-item.active { background:rgba(16,165,130,.16) !important; border-color:rgba(16,185,150,.42) !important; color:#6ee7c2 !important; }
-/* Main Tailwind surface colors: keep all sections on the same dark navy palette. */
-[class~="bg-slate-950"], [class~="bg-gray-950"], [class~="bg-zinc-950"], [class~="bg-neutral-950"] { background-color:#0f172a !important; }
-[class~="bg-slate-900"], [class~="bg-gray-900"], [class~="bg-zinc-900"], [class~="bg-neutral-900"] { background-color:#40516a !important; }
-[class~="bg-slate-800"], [class~="bg-gray-800"], [class~="bg-zinc-800"], [class~="bg-neutral-800"] { background-color:#223149 !important; }
-[class~="border-slate-800"], [class~="border-slate-700"], [class~="border-gray-800"], [class~="border-gray-700"] { border-color:#334155 !important; }
-/* Common lime/emerald action buttons become the emerald green shown in the reference. */
-button[class*="bg-lime-"], button[class*="bg-emerald-"], a[class*="bg-lime-"], a[class*="bg-emerald-"] { background-color:#109f7d !important; color:#f0fdfa !important; }
-/* Restore dark guest settings panel; remove the old white-only contrast patch. */
-#guestConfigSection { background:#40516a !important; color:#e2e8f0 !important; border-color:#334155 !important; }
-#guestConfigSection h3, #guestConfigSection label, #guestConfigSection label span,
-#guestConfigSection .grid + div, #guestConfigSection .grid + div div,
-#guestConfigSection .grid + div span, #guestConfigSection .space-y-2 > div > span { color:#cbd5e1 !important; }
-#guestConfigSection .grid, #guestConfigSection .grid + div, #guestConfigSection #activeGuestSessionsList { background:#172438 !important; border-color:#334155 !important; }
-#guestConfigSection input[type="number"] { background:#0b1220 !important; color:#e2e8f0 !important; border-color:#475569 !important; }
-#guestConfigSection button[onclick="saveGuestConfig()"] { background:#109f7d !important; color:#fff !important; border-color:#20b99a !important; }
-/* Dark navy leaderboard and activity cards on both desktop and mobile. */
-#rankBody > *, #lbNhBody > *, #lbPerfMobileList > *, #lbNhMobileList > * {
-  background:#40516a !important; background-image:none !important;
-  color:#e2e8f0 !important; border-color:#334155 !important;
-  box-shadow:0 5px 14px rgba(0,0,0,.14) !important;
-}
-#rankBody *, #lbNhBody *, #lbPerfMobileList *, #lbNhMobileList * { text-shadow:none !important; }
-#rankBody .text-slate-400, #rankBody .text-slate-500, #lbNhBody .text-slate-400,
-#lbNhBody .text-slate-500, #lbPerfMobileList .text-slate-400,
-#lbPerfMobileList .text-slate-500, #lbNhMobileList .text-slate-400,
-#lbNhMobileList .text-slate-500 { color:#94a3b8 !important; }
-/* Ensure the palette is identical at every viewport width. */
-@media (max-width:767px) {
-  html, body { background:#0f172a !important; }
-  .pz-card, .pz-sidebar { background-color:#40516a !important; border-color:#334155 !important; }
-}
-</style>
-
 </body></html>`, 'lich-su-chot-ca-' + dayKeyOf(Date.now()) + '.xls');
   };
 
@@ -12168,7 +12038,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncBellVi
 <script src="/assets/js/17-push-notifications.js?v=20261225-private-push-member-id-01&fix=20261225-push-button-state-02&rev=20261225-push-button-state-02"></script>
 <script src="/assets/js/25-peakzone-community.js?v=20261225-feed-fast-dm-push-01"></script>
 <script src="/assets/js/26-peakzone-native-calls.js?v=20261225-native-bridge-register-cancel-02"></script>
-<script src="/assets/js/27-peakzone-tournaments.js?v=20261225-dupr-gender-defaults-06&manualRoster=20261225-01&rev=20261225-manual-roster-athlete-profiles-02"></script>
+<script src="/assets/js/27-peakzone-tournaments.js?v=20261225-guest-athlete-profile-01&manualRoster=20261225-01&rev=20261225-guest-athlete-profile-01"></script>
 <script>
 /* Khách trong phòng được điều phối trận của chính phòng đó */
 (function(){
@@ -12315,6 +12185,24 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncBellVi
     // Android install CTA is shown only after Chrome/browser confirms installability
     // via beforeinstallprompt. No unsupported automatic-install claim is made.
   }
+})();
+</script>
+
+<script id="pz-fixed-app-zoom-v1">
+(function () {
+  'use strict';
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach(type => {
+    document.addEventListener(type, event => event.preventDefault(), { passive: false });
+  });
+  document.addEventListener('touchmove', event => {
+    if (event.touches && event.touches.length > 1) event.preventDefault();
+  }, { passive: false });
+  document.addEventListener('wheel', event => {
+    if (event.ctrlKey || event.metaKey) event.preventDefault();
+  }, { passive: false });
+  document.addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && ['+', '=', '-', '0'].includes(event.key)) event.preventDefault();
+  }, true);
 })();
 </script>
 </body>
