@@ -547,6 +547,14 @@
     await refresh();
     // The Realtime SUBSCRIBED callback performs the one initial history load.
     window.dispatchEvent(new CustomEvent('pz-lobby-ready'));
+    try {
+      const pushedChat = new URLSearchParams(location.search).get('pz_open_chat') === '1';
+      if (pushedChat) {
+        show('chat');
+        const cleanUrl = new URL(location.href); cleanUrl.searchParams.delete('pz_open_chat');
+        history.replaceState(history.state, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+      }
+    } catch (deepLinkError) { console.warn('[PEAKZONE chat push deep link]', deepLinkError); }
   }
   async function refresh() {
     if (!me) return;
@@ -766,7 +774,17 @@
     if (status === 'ok') {
       // Chat is persisted first; the server response carries the canonical event ID/payload.
       // Broadcast then updates connected clients without replacing the message list.
-      if (event === 'chat') publishCommittedChatEvent(res);
+      if (event === 'chat') {
+        publishCommittedChatEvent(res);
+        const kind = String(outgoing?.kind || 'text');
+        const pushableKinds = new Set(['text','sticker','image','voice','voice_done','video_done']);
+        if (outgoing?.directTo && Number(res?.eventId) > 0 && pushableKinds.has(kind) && typeof window.pzSendPrivateChatPush === 'function') {
+          // Persisted DM is already safe. Push is a non-blocking background side effect;
+          // never delay the sender's chat UI for an offline notification attempt.
+          window.pzSendPrivateChatPush({ eventId:Number(res.eventId), targetMemberId:String(outgoing.directTo) })
+            .catch(error => console.warn('[PeakZone private chat push]', error));
+        }
+      }
       if (event === 'rtc' && channel) {
         try { await channel.send({ type: 'broadcast', event: 'rtc', payload: outgoing }); }
         catch (broadcastError) { console.warn('[PeakZone RTC broadcast]', broadcastError); }

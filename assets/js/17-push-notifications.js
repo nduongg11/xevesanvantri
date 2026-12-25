@@ -78,6 +78,22 @@
       catch(e){console.warn('[PeakZone Push order notification]',e);if(attempt<2)await new Promise(r=>setTimeout(r,[2500,7000][attempt]));}
     }
   };
+  // Send a generic Web Push for a persisted one-to-one message. The Edge Function
+  // resolves both participants and the destination phone from trusted database rows.
+  window.pzSendPrivateChatPush=async function(message){
+    const ctx=window.PZLobbyCommunityContext?.();
+    if(!ctx?.token||!ctx?.court||!message?.eventId||!message?.targetMemberId)return {ok:false,skipped:true};
+    const endpoint=String(SUPABASE_URL||'').replace(/\/$/,'')+'/functions/v1/'+PZ_PUSH_FUNCTION;
+    const response=await fetch(endpoint,{
+      method:'POST',
+      headers:{'Content-Type':'application/json','apikey':SUPABASE_KEY,'Authorization':'Bearer '+SUPABASE_KEY},
+      body:JSON.stringify({action:'chat_push',court_code:ctx.court,p_token:ctx.token,event_id:String(message.eventId),target_member_id:String(message.targetMemberId)}),
+      keepalive:true
+    });
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(result.error||('HTTP '+response.status));
+    return result;
+  };
   // Web Push fallback for direct calls when the recipient is not recently online.
   // The Edge Function validates the caller lobby token and resolves the recipient itself.
   window.pzSendCallPush=async function(call){
