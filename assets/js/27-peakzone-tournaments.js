@@ -70,7 +70,8 @@
       response = await fetch(endpoint, {
         method:'POST',
         mode:'cors',
-        headers:{'Content-Type':'application/json', apikey:key, Authorization:'Bearer '+key},
+        cache:'no-store',
+        headers:{'Content-Type':'application/json', 'Cache-Control':'no-cache', apikey:key, Authorization:'Bearer '+key},
         body:JSON.stringify({action,...credentials,...extra})
       });
     } catch (networkError) {
@@ -126,18 +127,22 @@
   function renderGuestRegistrationCards(list) {
     const host=$('pztGuestRegistrationList');
     if(!host)return;
-    const available=list.filter(t=>t.status==='registration_open' && (t.categories||[]).some(c=>!c.registration_locked));
-    const other=list.filter(t=>!available.includes(t));
+    // Always show every tournament whose status is registration_open at the top.
+    // A category may be locked independently; hiding the entire tournament because
+    // every category is locked made an owner-opened tournament appear to be missing.
+    const opened=list.filter(t=>t.status==='registration_open');
+    const other=list.filter(t=>t.status!=='registration_open');
     const empty='<div class="pzt-empty">Chưa có giải nào được mở đăng ký. Chủ sân cần mở đăng ký trong phần Quản lý giải đấu.</div>';
-    host.innerHTML=available.length
-      ? available.map(guestTournamentCard).join('') + (other.length?`<details class="pzt-card"><summary class="font-bold cursor-pointer">Giải đã đóng đăng ký / đang thi đấu (${other.length})</summary><div class="pzt-list mt-3">${other.map(guestTournamentCard).join('')}</div></details>`:'')
+    host.innerHTML=opened.length
+      ? opened.map(guestTournamentCard).join('') + (other.length?`<details class="pzt-card"><summary class="font-bold cursor-pointer">Giải đã đóng đăng ký / đang thi đấu (${other.length})</summary><div class="pzt-list mt-3">${other.map(guestTournamentCard).join('')}</div></details>`:'')
       : (other.length?`<div class="pzt-register-note">Hiện không có giải đang mở đăng ký.</div>${other.map(guestTournamentCard).join('')}`:empty);
   }
   async function renderGuestRegistrationSection(force=false) {
     const host=$('pztGuestRegistrationList');
     if(!host || ownerMode()) return;
     bindGuestHost(host);
-    if(!force && publicListCache && Date.now()-publicListCacheAt<30000){renderGuestRegistrationCards(publicListCache);return;}
+    if(force){publicListCacheAt=0;}
+    if(!force && publicListCache && Date.now()-publicListCacheAt<10000){renderGuestRegistrationCards(publicListCache);return;}
     host.innerHTML='<div class="pzt-empty">Đang tải các giải mở đăng ký...</div>';
     try { const list=await fetchPublicList(); if(host.isConnected)renderGuestRegistrationCards(list); }
     catch(e){host.innerHTML=`<div class="pzt-empty">${esc(e.message)}</div><button type="button" class="pzt-btn alt" data-pzt-guest-refresh>↻ Thử lại</button>`;}
@@ -159,7 +164,8 @@
     const host=$('pztGuestTournamentDashboard');
     if(!host || ownerMode()) return;
     bindGuestHost(host);
-    if(!force && dashboardCache && Date.now()-dashboardCacheAt<20000){host.innerHTML=dashboardCache;return;}
+    if(force){dashboardCacheAt=0;publicListCacheAt=0;}
+    if(!force && dashboardCache && Date.now()-dashboardCacheAt<10000){host.innerHTML=dashboardCache;return;}
     host.innerHTML='<div class="pzt-empty">Đang tải vòng bảng, lịch thi đấu và nhánh Knock-out...</div>';
     const token=++dashboardLoadToken;
     try {
@@ -399,7 +405,7 @@
     if(b.hasAttribute('data-pzt-admin-refresh-detail')){await refreshCurrent();return;}
     if(b.dataset.pztDecision){await api('registration_decision',{registration_id:b.dataset.pztReg,status:b.dataset.pztDecision});say('Đã cập nhật trạng thái đăng ký.','success');await refreshCurrent();return;}
     if(b.dataset.pztCancelReg){await api('cancel_registration',{registration_id:b.dataset.pztCancelReg});say('Đã hủy đăng ký.','success');await refreshCurrent();return;}
-    if(b.dataset.pztStatus){await api('status',{tournament_id:currentId,status:b.dataset.pztStatus});await refreshCurrent();await loadAdminList(true);say('Đã cập nhật trạng thái giải.','success');return;}
+    if(b.dataset.pztStatus){await api('status',{tournament_id:currentId,status:b.dataset.pztStatus});publicListCache=null;publicListCacheAt=0;dashboardCache=null;dashboardCacheAt=0;await refreshCurrent();await loadAdminList(true);say(b.dataset.pztStatus==='registration_open'?'Đã mở đăng ký và công khai giải cho khách.':'Đã cập nhật trạng thái giải.','success');return;}
     if(b.dataset.pztLock){await api('lock_registrations',{category_id:b.dataset.pztLock});say('Đã khóa danh sách và lưu snapshot DUPR hiện tại.','success');await refreshCurrent();return;}
     if(b.dataset.pztDraw){const id=b.dataset.pztDraw,count=Number(document.querySelector(`[data-pzt-groups="${id}"]`)?.value||4),adv=Number(document.querySelector(`[data-pzt-adv="${id}"]`)?.value||2),seed=!!document.querySelector(`[data-pzt-seeded="${id}"]`)?.checked;await api('draw_groups',{category_id:id,group_count:count,advancers_per_group:adv,seeded_by_dupr:seed});say('Đã chia bảng và tạo lịch vòng bảng.','success');await refreshCurrent();return;}
     if(b.dataset.pztSaveGroupAssignments){

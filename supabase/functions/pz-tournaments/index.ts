@@ -187,17 +187,24 @@ async function handle(req:Request):Promise<Response>{
     if(input.p_owner){court=await ownerCourt(db,String(input.p_owner));owner=true;}
     else if(input.p_session_id && input.p_phone && input.p_court_code){
       auth=await persistentGuestAuth(db,String(input.p_session_id),String(input.p_phone),String(input.p_court_code),String(input.p_display_name||''));
-      court=auth.court;profile=await ensureProfile(db,auth);
+      court=auth.court;
     }
     else return json(req,{error:'Bạn cần đăng nhập tài khoản PEAKZONE còn hiệu lực để sử dụng Giải đấu. Không cần đang ở Sảnh chờ hoặc Trà đá.'},401);
 
     if(action==='list'){
       let q=db.from('pz_tournaments').select('id,name,cover_path,description,starts_at,venue,registration_deadline,fee,capacity,format,status,prize,published,created_at').eq('court_code',court).order('starts_at',{ascending:false});
-      if(!owner)q=q.eq('published',true).neq('status','draft');
+      // `status` is the authoritative lifecycle switch for tournament visibility.
+      // Older deployed versions sometimes changed status to registration_open but
+      // left `published=false`; filtering strictly on published hid that event from
+      // every guest despite the owner seeing it. Show all non-draft public states.
+      if(!owner)q=q.in('status',['registration_open','registration_closed','in_progress','completed','cancelled']);
       const {data,error}=await q;if(error)throw error;const ids=(data||[]).map((x:any)=>x.id);
       const {data:cats,error:ce}=ids.length?await db.from('pz_tournament_categories').select('id,tournament_id,code,label,capacity,group_count,advancers_per_group,registration_locked').in('tournament_id',ids):{data:[],error:null};if(ce)throw ce;
       return json(req,{ok:true,tournaments:(data||[]).map((t:any)=>({...t,cover_url:publicUrl(db,t.cover_path),categories:(cats||[]).filter((c:any)=>c.tournament_id===t.id)}))});
     }
+    // Public list retrieval must not depend on writing a community profile row.
+    // Detail/registration actions still provision the profile when needed.
+    if(!owner && auth && !profile) profile=await ensureProfile(db,auth);
     if(action==='detail'){
       if(!uuidRe.test(String(input.tournament_id||'')))return json(req,{error:'Mã giải không hợp lệ.'},400);
       return json(req,{ok:true,detail:await getTournament(db,String(input.tournament_id),court,owner,profile?.id||null)});
