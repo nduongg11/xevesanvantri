@@ -21,5 +21,5 @@ assert(community.includes("slice(state.commentsOpen.has(p.id) ? 0 : -2)"), 'comm
 assert(community.includes('data-pzc-reaction-toggle'), 'reaction choices must be hidden behind a picker trigger');
 assert(community.includes('data-pzc-reaction-picker'), 'reaction picker must be rendered');
 assert(dm.includes('phone_hash'), 'private threads should group historical member aliases by phone hash');
-assert(push.includes("'Người nhận từ chối'") && push.includes("'Gọi nhỡ'"), 'call decline/missed statuses must be logged');
+assert(push.includes("'📵 Người nhận từ chối'") && push.includes("'📞 Gọi nhỡ'") && push.includes("kind:'call_log'"), 'call decline/missed statuses must be logged as private call_log events');
 console.log('PASS: stable guest identity reuse, no history deletion, two-comment previews, reaction picker, single DM identity aliases and call status labels.');

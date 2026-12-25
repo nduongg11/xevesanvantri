@@ -13,18 +13,27 @@ const enc = new TextEncoder();
 const PUSH_HOSTS = /(^|\.)(fcm\.googleapis\.com|android\.googleapis\.com|push\.services\.mozilla\.com|push\.apple\.com|notify\.windows\.com)$/;
 const notifiedOrders = new Set<string>(); // chống lặp trong cùng một phiên chạy của function
 
-async function saveSubscription(db: any, courtCode: string, input: any, role: 'guest' | 'admin', phone: string) {
+async function saveSubscription(
+  db: any, courtCode: string, input: any, role: 'guest' | 'admin', phone: string, memberId: string | null = null
+) {
   const endpoint = String(input.endpoint || ''), p256dh = String(input.p256dh || ''), auth = String(input.auth || '');
   let host = '';
   try { const u = new URL(endpoint); if (u.protocol === 'https:') host = u.hostname; } catch (_) { /* endpoint sai */ }
   if (!PUSH_HOSTS.test(host) || !p256dh || !auth || endpoint.length > 1000 || p256dh.length > 200 || auth.length > 100) {
     return json({ error: 'Đăng ký thiết bị không hợp lệ.' }, 400);
   }
-  const { data: old, error: findError } = await db.from('pz_push_subscriptions').select('id,role').eq('endpoint', endpoint).limit(1);
+  const { data: old, error: findError } = await db.from('pz_push_subscriptions')
+    .select('id,role,member_id').eq('endpoint', endpoint).limit(1);
   if (findError) return json({ error: `Không đọc được danh sách thiết bị: ${findError.message}` }, 500);
   const existing = old?.[0];
-  // Khách đăng ký lại trên máy chủ sân không được làm mất dấu chủ sân.
-  const row = { court_code: courtCode, endpoint, p256dh, auth, player_phone: phone, role: existing?.role === 'admin' ? 'admin' : role, updated_at: new Date().toISOString() };
+  // Keep the existing role (especially admin) and member binding unless a freshly
+  // authenticated lobby member explicitly links this browser subscription.
+  const row = {
+    court_code: courtCode, endpoint, p256dh, auth, player_phone: phone,
+    role: existing?.role === 'admin' ? 'admin' : role,
+    member_id: memberId || existing?.member_id || null,
+    updated_at: new Date().toISOString()
+  };
   const { error } = existing
     ? await db.from('pz_push_subscriptions').update(row).eq('id', existing.id)
     : await db.from('pz_push_subscriptions').insert(row);
@@ -131,9 +140,35 @@ async function handle(req: Request): Promise<Response> {
     if (stateError || !stateRow?.data) return json({ error: 'Không xác minh được cấu hình chủ sân trên máy chủ.' }, 403);
     const settings = (stateRow.data as Record<string, any>)?.settings || {};
 
-    // Private-message push. Sender token, persisted event, recipient member and
-    // destination phone are all resolved from database records; the client cannot
-    // choose an arbitrary phone number or push endpoint.
+    // Link the browser's already-authorized PushSubscription to the authenticated
+    // lobby member. This is deliberately token/member based; OWNER is not a phone.
+    if (action === 'link_member_subscription') {
+      const lobbyToken = String(input.p_token || '');
+      if (!lobbyToken || lobbyToken.length < 40 || lobbyToken.length > 200) {
+        return json({ error: 'Phiên sảnh để liên kết thiết bị không hợp lệ.' }, 400);
+      }
+      const tokenHash = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(lobbyToken))));
+      const { data: member, error: memberError } = await db.from('pz_lobby_members')
+        .select('id,session_id,court_code,room_code,phone,last_seen,left_at')
+        .eq('token_hash', tokenHash).eq('court_code', courtCode).is('left_at', null)
+        .gt('last_seen', new Date(Date.now() - 3 * 60 * 1000).toISOString()).maybeSingle();
+      if (memberError || !member) return json({ error: 'Phiên thành viên trong sảnh đã hết hạn. Hãy vào lại sảnh.' }, 401);
+      const { data: memberSession, error: memberSessionError } = await db.from('guest_sessions')
+        .select('id,status,expires_at,court_code,room_code')
+        .eq('id', member.session_id).eq('status', 'active')
+        .gt('expires_at', new Date().toISOString()).maybeSingle();
+      if (memberSessionError || !memberSession || memberSession.court_code !== member.court_code
+          || memberSession.room_code !== member.room_code) {
+        return json({ error: 'Phiên tài khoản trong sảnh không còn hiệu lực.' }, 401);
+      }
+      const memberPhone = String(member.phone || '').replace(/\D/g, '').slice(0, 12);
+      const saved = await saveSubscription(db, courtCode, input, 'guest', memberPhone, String(member.id));
+      return saved;
+    }
+
+    // Private-message push. The receiver is resolved exclusively by the persisted
+    // room member UUID and the Push rows linked to that member_id; phone and role
+    // are intentionally not part of recipient routing (OWNER has no phone number).
     if (action === 'chat_push') {
       const senderToken = String(input.p_token || '');
       const eventIdRaw = String(input.event_id || '');
@@ -166,32 +201,43 @@ async function handle(req: Request): Promise<Response> {
         return json({ error: 'Tin nhắn này không phải tin nhắn riêng đủ điều kiện gửi thông báo.' }, 403);
       }
       const { data: recipient, error: recipientError } = await db.from('pz_lobby_members')
-        .select('id,court_code,room_code,phone,display_name')
+        .select('id,court_code,room_code,display_name')
         .eq('id', targetMemberId).eq('court_code', sender.court_code).eq('room_code', sender.room_code).maybeSingle();
       if (recipientError || !recipient) return json({ error: 'Không tìm thấy người nhận tin nhắn.' }, 404);
-      const recipientPhone = String(recipient.phone || '').replace(/\D/g, '').slice(0, 12);
-      const senderPhone = String(sender.phone || '').replace(/\D/g, '').slice(0, 12);
-      if (recipientPhone.length < 9 || recipientPhone === senderPhone) return json({ ok: true, sent: 0, skipped: 'recipient_phone_unavailable' });
+      if (String(recipient.id) === String(sender.id)) {
+        return json({ ok: true, sent: 0, failed: 0, skipped: 'self_message' });
+      }
+      // A member can have several devices. No role or phone filter: owner devices
+      // keep role=admin but are eligible when linked to this member_id.
       const { data: subscriptions, error: subscriptionError } = await db.from('pz_push_subscriptions')
-        .select('id,endpoint,p256dh,auth').eq('court_code', sender.court_code).eq('role', 'guest').eq('player_phone', recipientPhone);
-      if (subscriptionError) return json({ error: 'Không đọc được thiết bị đã đăng ký của người nhận.' }, 500);
-      if (!subscriptions?.length) return json({ ok: true, sent: 0, failed: 0, skipped: 'recipient_push_not_registered' });
+        .select('id,endpoint,p256dh,auth')
+        .eq('court_code', sender.court_code).eq('member_id', String(recipient.id));
+      if (subscriptionError) return json({ error: 'Không đọc được thiết bị Push đã liên kết với người nhận.' }, 500);
+      if (!subscriptions?.length) {
+        return json({ ok: true, sent: 0, failed: 0, skipped: 'recipient_push_not_registered', reason: 'member_id_not_linked' });
+      }
 
       // Idempotency: a retried request for the same chat event must not spam devices.
       const { error: logInsertError } = await db.from('pz_chat_push_deliveries').insert({
-        event_id: Number(eventIdRaw), court_code: sender.court_code, recipient_phone: recipientPhone, status: 'sending'
+        event_id: Number(eventIdRaw), court_code: sender.court_code, recipient_phone: '',
+        recipient_member_id: String(recipient.id), status: 'sending'
       });
       if (logInsertError?.code === '23505') {
-        const { data: prior } = await db.from('pz_chat_push_deliveries').select('status,sent_count,failed_count')
+        const { data: prior } = await db.from('pz_chat_push_deliveries')
+          .select('status,sent_count,failed_count,recipient_member_id,updated_at,created_at')
           .eq('event_id', Number(eventIdRaw)).maybeSingle();
-        if (prior?.status === 'sent' || prior?.status === 'sending') {
+        const priorAge = Date.now() - Date.parse(prior?.updated_at || prior?.created_at || 0);
+        if (prior?.status === 'sent' || (prior?.status === 'sending' && priorAge < 2 * 60 * 1000)) {
           return json({ ok: true, sent: Number(prior.sent_count || 0), failed: Number(prior.failed_count || 0), duplicate: true });
         }
-        await db.from('pz_chat_push_deliveries').update({ status: 'sending', updated_at: new Date().toISOString() })
-          .eq('event_id', Number(eventIdRaw));
+        await db.from('pz_chat_push_deliveries').update({
+          status: 'sending', recipient_member_id: String(recipient.id), recipient_phone: '',
+          updated_at: new Date().toISOString()
+        }).eq('event_id', Number(eventIdRaw));
       } else if (logInsertError) {
         return json({ error: 'Không tạo được nhật ký gửi thông báo.' }, 500);
       }
+
       webpush.setVapidDetails('https://xevesanvantri.netlify.app', vapidPublicKey, vapidPrivateKey);
       let result: { sent:number; failed:number; removed:number };
       try {
@@ -206,7 +252,9 @@ async function handle(req: Request): Promise<Response> {
         throw pushError;
       }
       await db.from('pz_chat_push_deliveries').update({
-        status: result.sent > 0 ? 'sent' : 'failed', sent_count: result.sent, failed_count: result.failed, updated_at: new Date().toISOString()
+        status: result.sent > 0 ? 'sent' : 'failed',
+        recipient_member_id: String(recipient.id), recipient_phone: '',
+        sent_count: result.sent, failed_count: result.failed, updated_at: new Date().toISOString()
       }).eq('event_id', Number(eventIdRaw));
       return json({ ok: true, ...result });
     }
@@ -289,11 +337,14 @@ async function handle(req: Request): Promise<Response> {
       const requested = String(input.status || '');
       const recipientDecision = requested === 'accepted' || requested === 'declined';
       const callerDecision = requested === 'missed' || requested === 'cancelled' || requested === 'failed';
-      if (!recipientDecision && !callerDecision) return json({ error:'Trạng thái cuộc gọi không được hỗ trợ.' },400);
+      const completionDecision = requested === 'completed';
+      if (!recipientDecision && !callerDecision && !completionDecision) return json({ error:'Trạng thái cuộc gọi không được hỗ trợ.' },400);
       if (recipientDecision && !isRecipient) return json({ error:'Chỉ người nhận mới được xác nhận hoặc từ chối cuộc gọi.' },403);
       if (callerDecision && !isCaller) return json({ error:'Chỉ người gọi mới được kết thúc hoặc ghi nhận cuộc gọi nhỡ.' },403);
+      if (completionDecision && !isCaller && !isRecipient) return json({ error:'Chỉ người tham gia cuộc gọi mới được ghi nhận kết thúc.' },403);
       const now = new Date().toISOString();
-      const allowedPrior = requested === 'missed' || requested === 'failed' ? ['sent','accepted'] : ['sent'];
+      const allowedPrior = requested === 'completed' ? ['accepted']
+        : (requested === 'missed' || requested === 'failed' ? ['sent','accepted'] : ['sent']);
       const { data: changed, error: updateError } = await db.from('pz_call_push_invites')
         .update({ status:requested, updated_at:now, responded_at:now })
         .eq('call_id',callId).in('status',allowedPrior)
@@ -302,21 +353,26 @@ async function handle(req: Request): Promise<Response> {
       if (!changed) return json({ ok:true, status:String(invite.status), logged:false, duplicate:true });
       if (requested === 'accepted') return json({ ok:true,status:requested,logged:false });
       const otherId = isCaller ? String(changed.recipient_member_id) : String(changed.caller_member_id);
-      const label = requested === 'declined' ? 'Người nhận từ chối'
-        : requested === 'missed' || requested === 'failed' ? 'Gọi nhỡ'
-        : 'Cuộc gọi đã hủy';
+      const durationSeconds = Math.max(0, Math.min(86400, Math.floor(Number(input.duration_seconds) || 0)));
+      const durationLabel = durationSeconds > 0
+        ? `${Math.floor(durationSeconds / 60)}:${String(durationSeconds % 60).padStart(2,'0')}` : '';
+      const label = requested === 'completed'
+        ? `${changed.call_video === true ? '📹 Cuộc gọi video' : '☎️ Cuộc gọi thoại'} đã kết thúc${durationLabel ? ` · ${durationLabel}` : ''}`
+        : requested === 'declined' ? '📵 Người nhận từ chối'
+        : requested === 'missed' || requested === 'failed' ? '📞 Gọi nhỡ'
+        : '📞 Cuộc gọi đã hủy';
       const logPayload = {
         from:String(actor.id), name:String(actor.display_name || 'Thành viên'), directTo:otherId,
         kind:'call_log', callStatus:requested === 'failed' ? 'missed' : requested,
-        callVideo:changed.call_video === true, callId, text:label,
+        callVideo:changed.call_video === true, callId, durationSeconds, text:label,
         messageId:crypto.randomUUID(), sentAt:now
       };
-      const { error: logError } = await db.from('pz_room_events').insert({
+      const { data: callLog, error: logError } = await db.from('pz_room_events').insert({
         court_code:changed.court_code, room_code:changed.room_code, member_id:actor.id,
         event_type:'chat', payload:logPayload
-      });
+      }).select('id').single();
       if (logError) return json({ error:'Đã lưu trạng thái nhưng chưa ghi được lịch sử trong chat.' },500);
-      return json({ ok:true,status:requested,logged:true });
+      return json({ ok:true,status:requested,logged:true,event_id:Number(callLog?.id)||0 });
     }
 
     // Cancel a previously pushed incoming-call notification. The cancellation is

@@ -17,8 +17,11 @@ if (!frontend.includes('data-pzt-register-now')) throw new Error('Missing direct
 if (!frontend.includes('pzt-register-hero')) throw new Error('Missing prominent registration call-to-action in tournament detail.');
 if (!frontend.includes('Bạn đang dùng tài khoản Chủ sân')) throw new Error('Missing owner/player role guidance near registration.');
 if (!html.includes('id=\"gSecTournament\"')) throw new Error('Guest-facing tournament information tab is missing.');
-if (!html.includes('openRegistration?.()')) throw new Error('Tournament registration shortcut is missing from guest registration section.');
+if (!html.includes('id="pztGuestRegistrationList"')) throw new Error('Registration tab must contain the customer registration event list.');
+if (!html.includes('id="pztGuestTournamentDashboard"')) throw new Error('Tournament tab must contain the group/knockout dashboard.');
 if (!html.includes("['tournament', '🏆', 'Giải đấu']")) throw new Error('Guest navigation is missing the tournament tab.');
 if (!frontend.includes('participantProgressMarkup(d)')) throw new Error('Participant tournament progress panel is missing.');
-if (!frontend.includes('Xem bảng đấu') || !frontend.includes('Xem lịch thi đấu') || !frontend.includes('Xem Knock-out')) throw new Error('Participant shortcuts to group table, schedule and knockout are incomplete.');
-console.log('PASS: tournament access uses logged-in PEAKZONE session only; guest nav has tournament info page and registration shortcut; post-registration progress links to groups, schedule and knockout.');
+if (!frontend.includes('function guestTournamentDashboardCard(detail)')) throw new Error('Tournament tab is missing group, fixture and knockout rendering.');
+if (!frontend.includes('async function renderGuestRegistrationSection(force=false)')) throw new Error('Registration tab is missing its registration list loader.');
+if (!frontend.includes("['overview','registrations']")) throw new Error('Guest registration details should be separated from tournament stages.');
+console.log('PASS: tournament access uses logged-in PEAKZONE session only; guest registration and tournament-stage tabs use separate data views.');

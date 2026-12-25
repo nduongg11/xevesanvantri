@@ -7,19 +7,29 @@ const js = fs.readFileSync(path.join(root, 'assets/js/27-peakzone-tournaments.js
 for (const text of [
   'id="gSecRegister"',
   'id="gSecTournament"',
-  'id="pztGuestTournamentList"',
-  'Xem giải đang mở & đăng ký',
-  'Thông tin giải đấu Vân Trì'
+  'id="pztGuestRegistrationList"',
+  'id="pztGuestTournamentDashboard"',
+  'Đăng ký giải đấu PEAKZONE',
+  'Vòng bảng & Knock-out',
+  "scrollGuestSection('gSecRegister',this)",
+  "scrollGuestSection('gSecTournament',this)"
 ]) {
   if (!html.includes(text)) throw new Error(`Guest tournament UI missing: ${text}`);
 }
 for (const text of [
   'function guestTournamentCard(t)',
+  'async function renderGuestRegistrationSection(force=false)',
   'async function renderGuestTournamentSection(force=false)',
+  'function guestTournamentDashboardCard(detail)',
+  'pztGuestRegistrationList',
+  'pztGuestTournamentDashboard',
+  "$('pzt-launcher')?.remove()",
   'function participantProgressMarkup(detail)',
   'activePublicTab=\'overview\';await refreshCurrent();',
-  'Đã gửi đăng ký thành công. Trạng thái hiện tại: chờ chủ sân duyệt.'
+  'Đã gửi đăng ký thành công. Trạng thái hiện tại: chờ chủ sân duyệt.',
+  "['overview','registrations']"
 ]) {
-  if (!js.includes(text)) throw new Error(`Tournament progression feature missing: ${text}`);
+  if (!js.includes(text)) throw new Error(`Tournament separation feature missing: ${text}`);
 }
-console.log('PASS: guest Registration tab, public Tournament information tab, registration action and post-registration progress panel are present.');
+if (js.includes("$('pztGuestTournamentList')")) throw new Error('Legacy combined guest tournament list is still referenced.');
+console.log('PASS: Registration tab lists events for sign-up; Tournament tab shows group standings, fixtures and knockout brackets.');
