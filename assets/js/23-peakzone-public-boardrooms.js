@@ -67,7 +67,13 @@
       .pzb-request-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-top:1px solid #34465c}
       .pzb-request-row small{display:block}.pzb-approve{background:#047857;color:#fff}.pzb-subtitle{margin:14px 0 6px}
       .pzb-board-panel{overflow:hidden}.pzb-board-head{margin-bottom:12px}.pzb-board-wrap{max-width:680px;margin:auto}
-      .pzb-player-strip{font-size:.82rem;padding:8px 4px;color:#d8e7f5}
+      .pzb-player-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;font-size:.82rem;padding:8px 4px;color:#d8e7f5}
+      .pzb-player-card{min-width:0;display:flex;align-items:center;gap:9px;padding:9px 11px;border:1px solid #3b4c43;border-radius:11px;background:linear-gradient(135deg,#1c2c2b,#243b31);color:#f7f8ef}
+      .pzb-player-card.active{border-color:#c5f477;box-shadow:inset 0 0 0 1px #c5f477,0 3px 12px #0004;background:linear-gradient(135deg,#243d2b,#31503a)}
+      .pzb-player-badge{width:32px;height:32px;flex:0 0 32px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(145deg,#fff8df,#d8c99e);color:#1e293b;font-size:19px;font-weight:900;box-shadow:0 2px 4px #0006}
+      .pzb-player-card.black .pzb-player-badge{background:linear-gradient(145deg,#69716f,#202829);color:#fff;border:1px solid #99a49e}
+      .pzb-player-meta{min-width:0;display:grid;gap:2px}.pzb-player-meta b{font-size:.82rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pzb-player-meta small{font-size:.67rem;color:#c1d0c3;letter-spacing:.04em}
+      .pzb-chess-wrap{background:#101a16;border:1px solid #405747;border-radius:12px;padding:9px;max-width:680px;margin:0 auto;box-shadow:0 8px 20px #0005}
       /* Chess board: cream + green squares, carved-piece contrast and edge coordinates. */
       .pzb-board{display:grid;gap:0;background:#293d2b;border:7px solid #32472e;border-radius:8px;overflow:hidden;aspect-ratio:1;box-shadow:0 8px 20px #0007,inset 0 0 0 2px #d8d7a9}
       .pzb-square{position:relative;display:grid;place-items:center;border-radius:0!important;padding:0!important;min-width:0;aspect-ratio:1;background:#edf0d5;color:#17202a;font-size:clamp(27px,7.5vw,62px);line-height:1;overflow:hidden}
@@ -92,6 +98,7 @@
       .pzb-hint{display:block;margin-top:10px}.pzb-move-list{font-size:.83rem;margin-top:12px;padding:10px;background:#102236;border-radius:10px}.pzb-move-list div{margin-top:5px;line-height:1.7;overflow-wrap:anywhere}
       .pzb-resign{display:block;margin:12px auto 0}.pzb-audio-tiles audio{width:100%;height:28px}
       @media(max-width:760px){.pzb-form-grid,.pzb-main-grid{grid-template-columns:1fr}.pzb-head,.pzb-room-detail-head{align-items:flex-start;flex-direction:column}.pzb-board-wrap{width:100%}.pzb-board-head{align-items:flex-start;flex-direction:column}}
+      @media(max-width:420px){.pzb-player-strip{gap:5px;padding:6px 0}.pzb-player-card{gap:6px;padding:7px 6px}.pzb-player-badge{width:27px;height:27px;flex-basis:27px;font-size:16px}.pzb-player-meta b{font-size:.74rem}.pzb-player-meta small{font-size:.59rem}.pzb-xq-point i{font-size:clamp(15px,4vw,24px)}}
     `;
     document.head.appendChild(style);
   }
@@ -273,8 +280,12 @@
     const key=kind==='chess'?G.chess.positionKey(pos):'';
     const canClaim50=kind==='chess'&&canMove&&(pos.half||0)>=100;
     const canClaimRepeat=kind==='chess'&&canMove&&Number(bundle.positionCounts?.[key]||0)>=3;
-    return `<div class="pzb-board-wrap"><div class="pzb-player-strip"><span>⚪ ${esc(room.members.find(m=>m.seat==='white')?.name||'Chờ người chơi')}</span><span>⚫ ${esc(room.members.find(m=>m.seat==='black')?.name||'Chờ người chơi')}</span></div>
-      ${boardMarkup}
+    const whiteName=room.members.find(m=>m.seat==='white')?.name||'Chờ người chơi';
+    const blackName=room.members.find(m=>m.seat==='black')?.name||'Chờ người chơi';
+    const whiteActive=game.status==='playing'&&pos.turn==='w', blackActive=game.status==='playing'&&pos.turn==='b';
+    const playerMarkup=`<div class="pzb-player-strip"><div class="pzb-player-card ${whiteActive?'active':''}"><span class="pzb-player-badge">${kind==='xiangqi'?'帥':'♔'}</span><span class="pzb-player-meta"><b>${esc(whiteName)}</b><small>${kind==='xiangqi'?'ĐỎ':'TRẮNG'} · ${whiteActive?'ĐANG ĐI':'CHỜ LƯỢT'}</small></span></div><div class="pzb-player-card black ${blackActive?'active':''}"><span class="pzb-player-badge">${kind==='xiangqi'?'將':'♚'}</span><span class="pzb-player-meta"><b>${esc(blackName)}</b><small>${kind==='xiangqi'?'ĐEN':'ĐEN'} · ${blackActive?'ĐANG ĐI':'CHỜ LƯỢT'}</small></span></div></div>`;
+    return `<div class="pzb-board-wrap">${playerMarkup}
+      ${kind==='chess'?'<div class="pzb-chess-wrap">'+boardMarkup+'</div>':boardMarkup}
       <div class="pzb-board-status">${game.status==='playing'?(canMove?'Đến lượt bạn':`Đang chờ ${pos.turn==='w'?'Trắng/Đỏ':'Đen'} đi`):esc(game.result_reason||'Ván cờ chờ bắt đầu')}</div>
       <div class="pzb-game-actions">${canClaim50?'<button data-act="claim" data-reason="50moves">Tuyên bố hòa 50 nước</button>':''}${canClaimRepeat?'<button data-act="claim" data-reason="repetition">Tuyên bố hòa lặp 3 lần</button>':''}</div>
       <small class="pzb-hint">${mySide?'Bạn đang ở vị trí '+mineSeat+'.':'Bạn đang xem ván đấu; chỉ người đến lượt mới được đi.'} Nước đi hợp lệ được kiểm tra trước khi lưu lên Supabase.</small>

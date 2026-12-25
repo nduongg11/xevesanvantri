@@ -27,9 +27,20 @@
       if (!token || token === 'absent') throw new Error('Không lấy được phiên chủ sân. Hãy đăng nhập chủ sân trước.');
       return { p_owner: token };
     }
+    // Use the stable PEAKZONE login session, not the short-lived lobby-presence token.
+    // Logged-in guests can browse/register tournaments without entering Sảnh chờ or Trà đá.
+    const s = window.session || null;
+    if (s?.role === 'guest' && s.sessionId && s.phone && s.courtCode) {
+      return {
+        p_session_id: String(s.sessionId),
+        p_phone: String(s.phone),
+        p_court_code: String(s.courtCode),
+        p_display_name: String(s.name || '')
+      };
+    }
     const ctx = guestContext();
-    if (!ctx?.token) throw new Error('Bạn hãy vào Sảnh chờ hoặc Trà đá Vân Trì trước khi sử dụng Giải đấu.');
-    return { p_token: ctx.token };
+    if (ctx?.token) return { p_token: ctx.token };
+    throw new Error('Bạn cần đăng nhập PEAKZONE trước khi xem hoặc đăng ký giải đấu. Không cần vào Sảnh chờ hoặc Trà đá.');
   }
   async function api(action, extra={}) {
     const credentials = await auth();
