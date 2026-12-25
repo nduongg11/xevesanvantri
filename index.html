@@ -10227,7 +10227,26 @@ button[class*="bg-lime-"], button[class*="bg-emerald-"], a[class*="bg-lime-"], a
 </style>
 
 
-
+<script id="pz-fixed-app-zoom-v1">
+(function () {
+  'use strict';
+  // Normal one-finger scrolling stays enabled; multi-touch zoom is disabled.
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach(type => {
+    document.addEventListener(type, event => event.preventDefault(), { passive: false });
+  });
+  document.addEventListener('touchmove', event => {
+    if (event.touches && event.touches.length > 1) event.preventDefault();
+  }, { passive: false });
+  document.addEventListener('wheel', event => {
+    if (event.ctrlKey || event.metaKey) event.preventDefault();
+  }, { passive: false });
+  document.addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && ['+', '=', '-', '0'].includes(event.key)) {
+      event.preventDefault();
+    }
+  }, true);
+})();
+</script>
 </body></html>`);
     w.document.close(); w.onload = () => { try { w.focus(); w.print(); } catch (e) {} };
   };
@@ -12146,10 +12165,10 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncBellVi
 <script src="/assets/js/21-peakzone-game.js"></script>
     <script src="/assets/js/22-peakzone-lobby.js?v=20261225-private-push-member-id-fab-position-01&rev=20261225-private-push-member-id-fab-position-01"></script>
     <script src="/assets/js/23-peakzone-public-boardrooms.js?v=20261225-mobile-board-parity-05&rev=20261225-boardroom-delete-palette-01"></script>
-<script src="/assets/js/17-push-notifications.js?v=20261225-private-push-member-id-01&fix=20261225-push-state-02"></script>
+<script src="/assets/js/17-push-notifications.js?v=20261225-private-push-member-id-01&fix=20261225-push-button-state-02&rev=20261225-push-button-state-02"></script>
 <script src="/assets/js/25-peakzone-community.js?v=20261225-feed-fast-dm-push-01"></script>
 <script src="/assets/js/26-peakzone-native-calls.js?v=20261225-native-bridge-register-cancel-02"></script>
-<script src="/assets/js/27-peakzone-tournaments.js?v=20261225-dupr-gender-defaults-06&fix=20261225-public-registration-visibility-03"></script>
+<script src="/assets/js/27-peakzone-tournaments.js?v=20261225-dupr-gender-defaults-06&manualRoster=20261225-01&rev=20261225-manual-roster-athlete-profiles-02"></script>
 <script>
 /* Khách trong phòng được điều phối trận của chính phòng đó */
 (function(){
@@ -12296,27 +12315,6 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncBellVi
     // Android install CTA is shown only after Chrome/browser confirms installability
     // via beforeinstallprompt. No unsupported automatic-install claim is made.
   }
-})();
-</script>
-
-<script id="pz-fixed-app-zoom-v1">
-(function () {
-  'use strict';
-  // Normal one-finger scrolling stays enabled; multi-touch zoom is disabled.
-  ['gesturestart', 'gesturechange', 'gestureend'].forEach(type => {
-    document.addEventListener(type, event => event.preventDefault(), { passive: false });
-  });
-  document.addEventListener('touchmove', event => {
-    if (event.touches && event.touches.length > 1) event.preventDefault();
-  }, { passive: false });
-  document.addEventListener('wheel', event => {
-    if (event.ctrlKey || event.metaKey) event.preventDefault();
-  }, { passive: false });
-  document.addEventListener('keydown', event => {
-    if ((event.ctrlKey || event.metaKey) && ['+', '=', '-', '0'].includes(event.key)) {
-      event.preventDefault();
-    }
-  }, true);
 })();
 </script>
 </body>

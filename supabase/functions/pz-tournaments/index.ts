@@ -1,38 +1,17 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
-const DEFAULT_ORIGIN = 'https://xevesanvantri.netlify.app';
-const FIXED_ORIGINS = new Set([
-  DEFAULT_ORIGIN,
-  'capacitor://localhost',
-  'http://localhost',
-  'https://localhost',
-  'http://127.0.0.1',
-  'https://127.0.0.1',
-]);
-function allowedOrigin(origin: string): boolean {
-  if (!origin) return false;
-  if (FIXED_ORIGINS.has(origin)) return true;
-  // Permit Netlify deploy-preview and branch-deploy URLs for this same site.
-  try {
-    const u = new URL(origin);
-    if (u.protocol === 'https:' && /^(?:[a-z0-9-]+--)?xevesanvantri\.netlify\.app$/i.test(u.hostname)) return true;
-  } catch (_) { return false; }
-  // Add any production/custom domain here through Supabase Edge Function secret:
-  // PZ_ALLOWED_ORIGINS="https://your-domain.example,https://www.your-domain.example"
-  const configured = (Deno.env.get('PZ_ALLOWED_ORIGINS') || '')
-    .split(',').map(x => x.trim().replace(/\/$/, '')).filter(Boolean);
-  return configured.includes(origin.replace(/\/$/, ''));
-}
-function headersFor(req: Request) {
-  const origin = req.headers.get('origin') || '';
-  const allowOrigin = allowedOrigin(origin) ? origin : DEFAULT_ORIGIN;
-  return {
-    'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Headers':'authorization, x-client-info, apikey, content-type, x-supabase-api-version',
-    'Access-Control-Allow-Methods':'POST, OPTIONS',
-    'Access-Control-Max-Age':'86400',
-    'Vary':'Origin'
-  };
+// CORS is intentionally origin-agnostic for this browser endpoint.
+// CORS is not authentication: all non-health actions still validate a PEAKZONE
+// owner token or an active guest session below. The client does not use cookie
+// credentials, so wildcard ACAO is valid and avoids stale domain allow-lists.
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-supabase-api-version, cache-control, pragma, expires',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Max-Age': '86400',
+};
+function headersFor(_req: Request): Record<string, string> {
+  return { ...CORS_HEADERS };
 }
 const json = (req: Request, body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers:{...headersFor(req),'Content-Type':'application/json'} });
 const enc = new TextEncoder();
@@ -155,7 +134,11 @@ async function getTournament(db:any,id:string,court:string,owner:boolean,profile
   if(gal.error)throw gal.error;if(su.error)throw su.error;gallery=(gal.data||[]).map((x:any)=>({...x,url:publicUrl(db,x.media_path)}));summary=su.data&&(owner||su.data.published)?{...su.data,poster_url:publicUrl(db,su.data.poster_path)}:null;
   const profIds=regs.flatMap((r:any)=>[r.player_one_profile_id,r.player_two_profile_id]).filter(Boolean);
   const profiles=await getProfileMap(db,profIds);
-  const enrichedRegs=regs.map((r:any)=>({...r,is_mine:!!profileId&&(r.player_one_profile_id===profileId||r.player_two_profile_id===profileId),player_one:profiles.get(r.player_one_profile_id)||null,player_two:r.player_two_profile_id?profiles.get(r.player_two_profile_id)||null:null}));
+  const enrichedRegs=regs.map((r:any)=>({...r,
+    is_mine:!!profileId&&(r.player_one_profile_id===profileId||r.player_two_profile_id===profileId),
+    player_one:profiles.get(r.player_one_profile_id)||(r.manual_player_one_name?{id:null,display_name:r.manual_player_one_name,avatar_url:'',is_manual:true}:null),
+    player_two:r.player_two_profile_id?profiles.get(r.player_two_profile_id)||null:(r.manual_player_two_name?{id:null,display_name:r.manual_player_two_name,avatar_url:'',is_manual:true}:null)
+  }));
   const regMap=new Map(enrichedRegs.map((r:any)=>[r.id,r]));
   const enrichedMatches=matches.map((m:any)=>({...m,team_a:regMap.get(m.team_a_registration_id)||null,team_b:regMap.get(m.team_b_registration_id)||null,winner:regMap.get(m.winner_registration_id)||null}));
   return {tournament:{...t,cover_url:publicUrl(db,t.cover_path)},categories:cats||[],registrations:enrichedRegs,groups:groups||[],group_entries:entries||[],matches:enrichedMatches,gallery,summary};
@@ -180,31 +163,30 @@ async function handle(req:Request):Promise<Response>{
   if(req.method==='OPTIONS')return new Response(null,{status:204,headers:headersFor(req)});
   if(req.method!=='POST')return json(req,{error:'Method not allowed'},405);
   try{
+    const input=await req.json();
+    const action=String(input.action||'list');
+    // Public health probe: confirms the deployed function and CORS path without
+    // touching the database or exposing secrets. All business actions below
+    // continue to require an owner token or an active guest session.
+    if(action==='health')return json(req,{ok:true,service:'pz-tournaments',health:'ok'});
     const url=Deno.env.get('SUPABASE_URL')||'',key=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')||'';
     if(!url||!key)return json(req,{error:'Thiếu SUPABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY.'},500);
-    const input=await req.json();const action=String(input.action||'list');const db=createClient(url,key,{auth:{persistSession:false}});
+    const db=createClient(url,key,{auth:{persistSession:false}});
     let owner=false,court='',profile:any=null,auth:any=null;
     if(input.p_owner){court=await ownerCourt(db,String(input.p_owner));owner=true;}
     else if(input.p_session_id && input.p_phone && input.p_court_code){
       auth=await persistentGuestAuth(db,String(input.p_session_id),String(input.p_phone),String(input.p_court_code),String(input.p_display_name||''));
-      court=auth.court;
+      court=auth.court;profile=await ensureProfile(db,auth);
     }
     else return json(req,{error:'Bạn cần đăng nhập tài khoản PEAKZONE còn hiệu lực để sử dụng Giải đấu. Không cần đang ở Sảnh chờ hoặc Trà đá.'},401);
 
     if(action==='list'){
       let q=db.from('pz_tournaments').select('id,name,cover_path,description,starts_at,venue,registration_deadline,fee,capacity,format,status,prize,published,created_at').eq('court_code',court).order('starts_at',{ascending:false});
-      // `status` is the authoritative lifecycle switch for tournament visibility.
-      // Older deployed versions sometimes changed status to registration_open but
-      // left `published=false`; filtering strictly on published hid that event from
-      // every guest despite the owner seeing it. Show all non-draft public states.
-      if(!owner)q=q.in('status',['registration_open','registration_closed','in_progress','completed','cancelled']);
+      if(!owner)q=q.eq('published',true).neq('status','draft');
       const {data,error}=await q;if(error)throw error;const ids=(data||[]).map((x:any)=>x.id);
       const {data:cats,error:ce}=ids.length?await db.from('pz_tournament_categories').select('id,tournament_id,code,label,capacity,group_count,advancers_per_group,registration_locked').in('tournament_id',ids):{data:[],error:null};if(ce)throw ce;
       return json(req,{ok:true,tournaments:(data||[]).map((t:any)=>({...t,cover_url:publicUrl(db,t.cover_path),categories:(cats||[]).filter((c:any)=>c.tournament_id===t.id)}))});
     }
-    // Public list retrieval must not depend on writing a community profile row.
-    // Detail/registration actions still provision the profile when needed.
-    if(!owner && auth && !profile) profile=await ensureProfile(db,auth);
     if(action==='detail'){
       if(!uuidRe.test(String(input.tournament_id||'')))return json(req,{error:'Mã giải không hợp lệ.'},400);
       return json(req,{ok:true,detail:await getTournament(db,String(input.tournament_id),court,owner,profile?.id||null)});
@@ -294,6 +276,26 @@ async function handle(req:Request):Promise<Response>{
       if(reg.category.registration_locked||!['pending','approved'].includes(reg.status))return json(req,{error:'Đăng ký đã khóa hoặc không còn trạng thái có thể hủy.'},409);
       const {error}=await db.from('pz_tournament_registrations').update({status:'cancelled',updated_at:new Date().toISOString()}).eq('id',id);if(error)throw error;return json(req,{ok:true});
     }
+    if(action==='import_roster'){
+      if(!owner)return json(req,{error:'Chỉ chủ sân mới được nhập danh sách vận động viên.'},403);
+      const categoryId=String(input.category_id||'');
+      if(!uuidRe.test(categoryId))return json(req,{error:'Mã nội dung thi đấu không hợp lệ.'},400);
+      if(!Array.isArray(input.players)||input.players.length<1||input.players.length>512)return json(req,{error:'Danh sách phải có từ 1 đến 512 đội/vận động viên.'},400);
+      if(!await ensureCategoryCourt(db,categoryId,court))return json(req,{error:'Nội dung thi đấu không thuộc sân này.'},404);
+      const {data:cat,error:ce}=await db.from('pz_tournament_categories').select('id,code,capacity,bracket_locked').eq('id',categoryId).maybeSingle();if(ce)throw ce;if(!cat)return json(req,{error:'Không tìm thấy nội dung thi đấu.'},404);
+      if(cat.bracket_locked)return json(req,{error:'Sơ đồ Knock-out đã khóa; không thể nhập danh sách.'},409);
+      const isDouble=String(cat.code||'').endsWith('_doubles');
+      const players=input.players.map((p:any,index:number)=>{
+        const name=safe(p?.name,100),partnerName=safe(p?.partner_name,100);
+        const numberOrNull=(value:any)=>{if(value===null||value===undefined||String(value).trim()==='')return null;const n=Number(value);if(!Number.isFinite(n)||n<2||n>8)throw new Error(`Dòng ${index+1}: DUPR phải nằm trong khoảng 2.00 đến 8.00.`);return Number(n.toFixed(2));};
+        if(!name)throw new Error(`Dòng ${index+1}: thiếu tên vận động viên.`);
+        if(isDouble&&!partnerName)throw new Error(`Dòng ${index+1}: nội dung đôi cần tên VĐV thứ hai.`);
+        if(!isDouble&&partnerName)throw new Error(`Dòng ${index+1}: nội dung đơn không nhận đồng đội.`);
+        return {name,partner_name:partnerName||null,dupr:numberOrNull(p?.dupr),partner_dupr:numberOrNull(p?.partner_dupr),gender:safe(p?.gender,12),partner_gender:safe(p?.partner_gender,12),group_label:safe(p?.group_label,24).replace(/^bảng\s*/i,'').trim().toUpperCase(),team_name:safe(p?.team_name,120)};
+      });
+      const {data,error}=await db.rpc('pz_admin_import_tournament_roster',{p_category_id:categoryId,p_players:players});if(error)throw error;
+      return json(req,{ok:true,...(data&&typeof data==='object'?data:{})});
+    }
     if(action==='registration_decision'){
       if(!owner)return json(req,{error:'Chỉ chủ sân mới duyệt đăng ký.'},403);
       const id=String(input.registration_id||''),status=String(input.status||'');if(!uuidRe.test(id)||!['approved','rejected'].includes(status))return json(req,{error:'Dữ liệu duyệt không hợp lệ.'},400);
@@ -307,10 +309,14 @@ async function handle(req:Request):Promise<Response>{
       const {data:cat,error:ce}=await db.from('pz_tournament_categories').select('id,code,tournament_id,registration_locked').eq('id',categoryId).maybeSingle();if(ce)throw ce;if(!cat)return json(req,{error:'Không tìm thấy nội dung.'},404);
       if(cat.registration_locked)return json(req,{error:'Danh sách đã khóa trước đó.'},409);
       const {count:pendingCount,error:pe0}=await db.from('pz_tournament_registrations').select('id',{count:'exact',head:true}).eq('category_id',categoryId).eq('status','pending');if(pe0)throw pe0;if(Number(pendingCount||0)>0)return json(req,{error:'Còn đăng ký đang chờ duyệt. Hãy duyệt hoặc từ chối hết trước khi khóa danh sách.'},409);
-      const {data:regs,error}=await db.from('pz_tournament_registrations').select('id,player_one_profile_id,player_two_profile_id,status').eq('category_id',categoryId).eq('status','approved');if(error)throw error;
-      const ids=(regs||[]).flatMap((r:any)=>[r.player_one_profile_id,r.player_two_profile_id]).filter(Boolean);const {data:profiles,error:pe}=await db.from('pz_community_profiles').select('id,court_code,phone_hash').in('id',[...new Set(ids)]);if(pe)throw pe;
+      const {data:regs,error}=await db.from('pz_tournament_registrations').select('id,player_one_profile_id,player_two_profile_id,registration_source,status').eq('category_id',categoryId).eq('status','approved');if(error)throw error;
+      const ids=(regs||[]).filter((r:any)=>r.registration_source!=='manual').flatMap((r:any)=>[r.player_one_profile_id,r.player_two_profile_id]).filter(Boolean);const {data:profiles,error:pe}=ids.length?await db.from('pz_community_profiles').select('id,court_code,phone_hash').in('id',[...new Set(ids)]):{data:[],error:null};if(pe)throw pe;
       const profileMap=new Map((profiles||[]).map((x:any)=>[x.id,x]));
-      for(const r of regs||[]){const p1=profileMap.get(r.player_one_profile_id),p2=r.player_two_profile_id?profileMap.get(r.player_two_profile_id):null;const mode=cat.code.endsWith('_singles')?'singles':'doubles';const s1=p1?await duprForProfile(db,court,p1,mode,cat.code):null;const s2=p2?await duprForProfile(db,court,p2,mode,cat.code):null;const snapshot={captured_at:new Date().toISOString(),player_one:s1,player_two:s2};const {error:ue}=await db.from('pz_tournament_registrations').update({dupr_snapshot:snapshot,updated_at:new Date().toISOString()}).eq('id',r.id);if(ue)throw ue;}
+      for(const r of regs||[]){
+        // Manual roster ratings are supplied by the organizer; preserve and label them as manual.
+        if(r.registration_source==='manual'||!r.player_one_profile_id)continue;
+        const p1=profileMap.get(r.player_one_profile_id),p2=r.player_two_profile_id?profileMap.get(r.player_two_profile_id):null;const mode=cat.code.endsWith('_singles')?'singles':'doubles';const s1=p1?await duprForProfile(db,court,p1,mode,cat.code):null;const s2=p2?await duprForProfile(db,court,p2,mode,cat.code):null;const snapshot={captured_at:new Date().toISOString(),player_one:s1,player_two:s2};const {error:ue}=await db.from('pz_tournament_registrations').update({dupr_snapshot:snapshot,updated_at:new Date().toISOString()}).eq('id',r.id);if(ue)throw ue;
+      }
       const {error:le}=await db.from('pz_tournament_categories').update({registration_locked:true}).eq('id',categoryId);if(le)throw le;return json(req,{ok:true,locked:true,approved_count:(regs||[]).length});
     }
     if(action==='draw_groups'){
@@ -498,7 +504,7 @@ async function handle(req:Request):Promise<Response>{
           champion=ranked[0]?.team||null;runner=ranked[1]?.team||null;third=ranked[2]?.team?[ranked[2].team]:[];
         }
         const allTeams=[champion,runner,...third].filter(Boolean);const profIds=allTeams.flatMap((r:any)=>[r.player_one_profile_id,r.player_two_profile_id]).filter(Boolean);const profiles=await getProfileMap(db,profIds);
-        const teamView=(r:any)=>r?{id:r.id,name:r.team_name,player_one:profiles.get(r.player_one_profile_id)||null,player_two:r.player_two_profile_id?profiles.get(r.player_two_profile_id)||null:null,dupr_snapshot:r.dupr_snapshot}:null;
+        const teamView=(r:any)=>r?{id:r.id,name:r.team_name,player_one:profiles.get(r.player_one_profile_id)||(r.manual_player_one_name?{display_name:r.manual_player_one_name,avatar_url:''}:null),player_two:r.player_two_profile_id?profiles.get(r.player_two_profile_id)||null:(r.manual_player_two_name?{display_name:r.manual_player_two_name,avatar_url:''}:null),dupr_snapshot:r.dupr_snapshot,registration_source:r.registration_source}:null;
         summary.categories.push({category_id:c.id,label:c.label,champion:teamView(champion),runner_up:teamView(runner),third_place:third.map(teamView).filter(Boolean),final_score:finalScore});
       }
       const {error:up}=await db.from('pz_tournaments').update({status:'completed',updated_at:new Date().toISOString()}).eq('id',id).eq('court_code',court);if(up)throw up;
