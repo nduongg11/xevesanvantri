@@ -99,13 +99,12 @@ async function handle(req:Request):Promise<Response>{
     if(action!=='call_invite')return json({error:'Lệnh native call không được hỗ trợ.'},400);
     const targetId=String(input.target_member_id||''), callId=String(input.call_id||'');
     if(!targetId||!/^([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i.test(callId))return json({error:'Mã cuộc gọi không hợp lệ.'},400);
-    const {data:recipient,error:targetError}=await db.from('pz_lobby_members').select('id,session_id,court_code,room_code,phone,last_seen,left_at').eq('id',targetId).eq('court_code',member.court_code).eq('room_code',member.room_code).is('left_at',null).maybeSingle();
+    const {data:recipient,error:targetError}=await db.from('pz_lobby_members').select('id,session_id,court_code,room_code,phone,last_seen,left_at').eq('id',targetId).eq('court_code',member.court_code).eq('room_code',member.room_code).maybeSingle();
     if(targetError||!recipient||recipient.id===member.id)return json({ok:true,sent:0,skipped:'recipient_unavailable'});
     const {data:recipientSession}=await db.from('guest_sessions').select('id,court_code,room_code,phone_hash,status,expires_at').eq('id',recipient.session_id).eq('status','active').gt('expires_at',new Date().toISOString()).maybeSingle();
     if(!recipientSession?.phone_hash||recipientSession.court_code!==recipient.court_code||recipientSession.room_code!==recipient.room_code)return json({ok:true,sent:0,skipped:'recipient_session_expired'});
-    // Native push is sent even to recently active devices. Realtime and the native UI
-    // share call_id and de-duplicate on the client; this avoids missing calls when an
-    // app is backgrounded just after its last heartbeat.
+    // Native push can target former room members too, provided their original
+    // guest session remains active. Realtime and native UI deduplicate by call_id.
     const {data:prior}=await db.from('pz_call_push_invites').select('call_id').eq('call_id',callId).maybeSingle();
     if(prior)return json({ok:true,sent:0,skipped:'duplicate_call'});
     const expiresAt=new Date(Date.now()+45000).toISOString();

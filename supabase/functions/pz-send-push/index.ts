@@ -138,29 +138,105 @@ async function handle(req: Request): Promise<Response> {
       if (!recipientToken || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(callId)) return json({ error: 'Mã cuộc gọi không hợp lệ.' }, 400);
       const recipientHash = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(recipientToken))));
       const { data: recipient, error: recipientError } = await db.from('pz_lobby_members')
-        .select('id,session_id,court_code,room_code,display_name,token_hash,left_at')
+        .select('id,session_id,court_code,room_code,display_name,phone,token_hash,left_at')
         .eq('token_hash', recipientHash).eq('court_code', courtCode).is('left_at', null)
         .gt('last_seen', new Date(Date.now() - 3 * 60 * 1000).toISOString()).maybeSingle();
       if (recipientError || !recipient) return json({ error: 'Phiên người nhận đã hết hạn. Hãy vào lại Sảnh giao lưu.' }, 401);
-      const { data: recipientSession } = await db.from('guest_sessions').select('id,court_code,room_code,status,expires_at')
+      const { data: recipientSession } = await db.from('guest_sessions').select('id,court_code,room_code,status,expires_at,phone_hash')
         .eq('id', recipient.session_id).eq('status','active').gt('expires_at',new Date().toISOString()).maybeSingle();
-      if (!recipientSession || recipientSession.court_code !== recipient.court_code || recipientSession.room_code !== recipient.room_code) return json({ error: 'Phiên người nhận không còn hiệu lực.' }, 401);
+      if (!recipientSession || recipientSession.court_code !== recipient.court_code) return json({ error: 'Phiên người nhận không còn hiệu lực.' }, 401);
       const { data: invite, error: inviteError } = await db.from('pz_call_push_invites').select('call_id,court_code,room_code,caller_member_id,recipient_member_id,expires_at,call_video,status')
-        .eq('call_id',callId).eq('court_code',recipient.court_code).eq('room_code',recipient.room_code)
-        .eq('recipient_member_id',recipient.id).eq('status','sent').gt('expires_at',new Date().toISOString()).maybeSingle();
+        .eq('call_id',callId).eq('court_code',recipient.court_code).eq('status','sent').gt('expires_at',new Date().toISOString()).maybeSingle();
       if (inviteError) return json({ error: 'Không kiểm tra được lời mời cuộc gọi.' }, 500);
       if (!invite) return json({ error: 'Cuộc gọi đã kết thúc hoặc hết thời gian chờ.' }, 410);
+      // A verified phone may have a new lobby-member UUID after signing out/in.
+      // Match the new session to the originally invited phone, not the stale UUID.
+      const { data: invitedMember } = await db.from('pz_lobby_members').select('id,phone,court_code,room_code')
+        .eq('id',invite.recipient_member_id).eq('court_code',recipient.court_code).maybeSingle();
+      const invitedPhone = String(invitedMember?.phone || '').replace(/\D/g,'');
+      const currentPhone = String(recipient.phone || '').replace(/\D/g,'');
+      if (!invitedMember || !invitedPhone || invitedPhone !== currentPhone) return json({ error:'Lời mời này không dành cho tài khoản đang đăng nhập.' },403);
+      if (String(recipient.room_code) !== String(invite.room_code)) return json({ error:'Hãy vào đúng phòng đã nhận lời mời để kết nối cuộc gọi.' },409);
       const { data: caller } = await db.from('pz_lobby_members').select('id,display_name,session_id')
-        .eq('id',invite.caller_member_id).eq('court_code',recipient.court_code).eq('room_code',recipient.room_code).is('left_at',null).maybeSingle();
-      if (!caller || caller.id === recipient.id) return json({ error: 'Người gọi không còn trong sảnh.' }, 410);
-      const { data: callerSession } = await db.from('guest_sessions').select('phone_hash,court_code,room_code').eq('id',caller.session_id).eq('status','active').gt('expires_at',new Date().toISOString()).maybeSingle();
-      if (!callerSession || callerSession.court_code !== recipient.court_code || callerSession.room_code !== recipient.room_code) return json({ error:'Phiên người gọi không còn hiệu lực.' },410);
+        .eq('id',invite.caller_member_id).eq('court_code',recipient.court_code).eq('room_code',invite.room_code).is('left_at',null).maybeSingle();
+      if (!caller || String(caller.phone || '').replace(/\D/g,'') === currentPhone) return json({ error: 'Người gọi không còn trong sảnh.' }, 410);
+      const { data: callerSession } = await db.from('guest_sessions').select('phone_hash,court_code,room_code')
+        .eq('id',caller.session_id).eq('status','active').gt('expires_at',new Date().toISOString()).maybeSingle();
+      if (!callerSession || callerSession.court_code !== recipient.court_code || callerSession.room_code !== invite.room_code) return json({ error:'Phiên người gọi không còn hiệu lực.' },410);
       let callerAvatar = '';
       if (callerSession?.phone_hash) {
         const { data: profile } = await db.from('pz_community_profiles').select('avatar_path').eq('court_code',recipient.court_code).eq('phone_hash',callerSession.phone_hash).maybeSingle();
         if (profile?.avatar_path) callerAvatar = `${supabaseUrl}/storage/v1/object/public/pz-community/${profile.avatar_path}`;
       }
       return json({ ok:true, call:{ call_id:callId, caller_member_id:caller.id, caller_name:String(caller.display_name||'Thành viên'), caller_avatar:callerAvatar, video:invite.call_video===true, expires_at:invite.expires_at } });
+    }
+
+    // Acknowledge a direct-call decision and keep a single call log in the
+    // same private conversation. The caller cannot forge a recipient decision.
+    if (action === 'call_update' || action === 'call_status') {
+      const actorToken = String(input.p_token || ''), callId = String(input.call_id || '');
+      if (!actorToken || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(callId)) {
+        return json({ error:'Yêu cầu trạng thái cuộc gọi không hợp lệ.' },400);
+      }
+      const actorHash = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(actorToken))));
+      const { data: actor, error: actorError } = await db.from('pz_lobby_members')
+        .select('id,session_id,court_code,room_code,display_name,phone,last_seen,left_at')
+        .eq('token_hash',actorHash).eq('court_code',courtCode).is('left_at',null)
+        .gt('last_seen',new Date(Date.now()-3*60*1000).toISOString()).maybeSingle();
+      if (actorError || !actor) return json({ error:'Phiên Sảnh chờ đã hết hạn. Hãy vào lại phòng.' },401);
+      const { data: actorSession } = await db.from('guest_sessions').select('id,status,expires_at,court_code,room_code')
+        .eq('id',actor.session_id).eq('status','active').gt('expires_at',new Date().toISOString()).maybeSingle();
+      if (!actorSession || actorSession.court_code !== actor.court_code) return json({ error:'Phiên người dùng không còn hiệu lực.' },401);
+      const { data: invite, error: inviteError } = await db.from('pz_call_push_invites')
+        .select('call_id,court_code,room_code,caller_member_id,recipient_member_id,call_video,status,expires_at')
+        .eq('call_id',callId).eq('court_code',actor.court_code).maybeSingle();
+      if (inviteError || !invite) return json({ error:'Không tìm thấy lời mời cuộc gọi.' },404);
+      if (String(actorSession.room_code) !== String(invite.room_code)) return json({ error:'Phiên không ở đúng phòng của cuộc gọi.' },403);
+      const partyIds = [String(invite.caller_member_id),String(invite.recipient_member_id)];
+      const { data: parties, error: partyError } = await db.from('pz_lobby_members')
+        .select('id,phone,court_code,room_code').in('id',partyIds).eq('court_code',actor.court_code);
+      if (partyError) return json({ error:'Không thể xác minh hai người trong cuộc gọi.' },500);
+      const actorPhone = String(actor.phone || '').replace(/\D/g,'');
+      const callerParty = (parties || []).find((p:any) => String(p.id) === String(invite.caller_member_id));
+      const recipientParty = (parties || []).find((p:any) => String(p.id) === String(invite.recipient_member_id));
+      const isCaller = !!callerParty && actorPhone !== '' && String(callerParty.phone || '').replace(/\D/g,'') === actorPhone;
+      const isRecipient = !!recipientParty && actorPhone !== '' && String(recipientParty.phone || '').replace(/\D/g,'') === actorPhone;
+      if (isCaller === isRecipient) return json({ error:'Tài khoản này không thuộc hai người trong cuộc gọi.' },403);
+      if (action === 'call_status') {
+        if (!isCaller) return json({ error:'Chỉ người gọi mới được xem trạng thái cuộc gọi.' },403);
+        return json({ ok:true, status:String(invite.status), expires_at:invite.expires_at });
+      }
+      const requested = String(input.status || '');
+      const recipientDecision = requested === 'accepted' || requested === 'declined';
+      const callerDecision = requested === 'missed' || requested === 'cancelled' || requested === 'failed';
+      if (!recipientDecision && !callerDecision) return json({ error:'Trạng thái cuộc gọi không được hỗ trợ.' },400);
+      if (recipientDecision && !isRecipient) return json({ error:'Chỉ người nhận mới được xác nhận hoặc từ chối cuộc gọi.' },403);
+      if (callerDecision && !isCaller) return json({ error:'Chỉ người gọi mới được kết thúc hoặc ghi nhận cuộc gọi nhỡ.' },403);
+      const now = new Date().toISOString();
+      const allowedPrior = requested === 'missed' || requested === 'failed' ? ['sent','accepted'] : ['sent'];
+      const { data: changed, error: updateError } = await db.from('pz_call_push_invites')
+        .update({ status:requested, updated_at:now, responded_at:now })
+        .eq('call_id',callId).in('status',allowedPrior)
+        .select('call_id,court_code,room_code,caller_member_id,recipient_member_id,call_video,status').maybeSingle();
+      if (updateError) return json({ error:'Không lưu được trạng thái cuộc gọi.' },500);
+      if (!changed) return json({ ok:true, status:String(invite.status), logged:false, duplicate:true });
+      if (requested === 'accepted') return json({ ok:true,status:requested,logged:false });
+      const otherId = isCaller ? String(changed.recipient_member_id) : String(changed.caller_member_id);
+      const label = requested === 'declined' ? 'Người nhận từ chối'
+        : requested === 'missed' || requested === 'failed' ? 'Gọi nhỡ'
+        : 'Cuộc gọi đã hủy';
+      const logPayload = {
+        from:String(actor.id), name:String(actor.display_name || 'Thành viên'), directTo:otherId,
+        kind:'call_log', callStatus:requested === 'failed' ? 'missed' : requested,
+        callVideo:changed.call_video === true, callId, text:label,
+        messageId:crypto.randomUUID(), sentAt:now
+      };
+      const { error: logError } = await db.from('pz_room_events').insert({
+        court_code:changed.court_code, room_code:changed.room_code, member_id:actor.id,
+        event_type:'chat', payload:logPayload
+      });
+      if (logError) return json({ error:'Đã lưu trạng thái nhưng chưa ghi được lịch sử trong chat.' },500);
+      return json({ ok:true,status:requested,logged:true });
     }
 
     // Cancel a previously pushed incoming-call notification. The cancellation is
@@ -181,7 +257,7 @@ async function handle(req: Request): Promise<Response> {
       const { data: invite } = await db.from('pz_call_push_invites').select('call_id,recipient_member_id,status,expires_at')
         .eq('call_id', callId).eq('caller_member_id', caller.id).eq('recipient_member_id', targetId).maybeSingle();
       if (!invite) return json({ ok: true, sent: 0, skipped: 'invite_not_found' });
-      if (invite.status !== 'cancelled') await db.from('pz_call_push_invites').update({ status: 'cancelled' }).eq('call_id', callId);
+      if (invite.status === 'sent') await db.from('pz_call_push_invites').update({ status: 'cancelled', updated_at:new Date().toISOString(), responded_at:new Date().toISOString() }).eq('call_id', callId).eq('status','sent');
       const { data: recipient } = await db.from('pz_lobby_members').select('phone')
         .eq('id', targetId).eq('court_code', caller.court_code).eq('room_code', caller.room_code).maybeSingle();
       const recipientPhone = String(recipient?.phone || '').replace(/\D/g, '');
@@ -194,8 +270,8 @@ async function handle(req: Request): Promise<Response> {
       return json({ ok: true, ...result });
     }
 
-    // Direct-call Web Push fallback. The caller token is validated against the
-    // existing lobby member row; the recipient is resolved server-side in the same room.
+    // Direct-call Web Push fallback. The caller must be active; the recipient may be a former
+    // room member, but their original guest session must still be active and phone-bound.
     if (action === 'call_invite') {
       const callerToken = String(input.p_token || '');
       const targetId = String(input.target_member_id || '');
@@ -214,11 +290,42 @@ async function handle(req: Request): Promise<Response> {
       if (!callerSession || callerSession.court_code !== caller.court_code || callerSession.room_code !== caller.room_code) return json({ error: 'Phiên người gọi không còn hiệu lực.' }, 401);
       const { data: recipient, error: recipientError } = await db.from('pz_lobby_members')
         .select('id,session_id,court_code,room_code,phone,display_name,last_seen,left_at')
-        .eq('id', targetId).eq('court_code', caller.court_code).eq('room_code', caller.room_code).is('left_at', null).maybeSingle();
-      if (recipientError || !recipient || recipient.id === caller.id) return json({ ok: true, skipped: 'recipient_unavailable' });
-      const { data: recipientSession } = await db.from('guest_sessions').select('id,status,expires_at,court_code,room_code')
-        .eq('id', recipient.session_id).eq('status', 'active').gt('expires_at', new Date().toISOString()).maybeSingle();
-      if (!recipientSession || recipientSession.court_code !== recipient.court_code || recipientSession.room_code !== recipient.room_code) return json({ ok: true, skipped: 'recipient_session_expired' });
+        .eq('id', targetId).eq('court_code', caller.court_code).eq('room_code', caller.room_code).maybeSingle();
+      const recordMissedForTarget = async (reason: string, targetRoom = caller.room_code) => {
+        const now = new Date().toISOString();
+        const { data: prior } = await db.from('pz_call_push_invites').select('call_id,status')
+          .eq('call_id',callId).maybeSingle();
+        let shouldLog = false;
+        if (!prior) {
+          const { error: missedInsertError } = await db.from('pz_call_push_invites').insert({
+            call_id:callId, court_code:caller.court_code, room_code:targetRoom,
+            caller_member_id:caller.id, recipient_member_id:targetId,
+            expires_at:now, call_video:!!input.video, status:'missed', updated_at:now, responded_at:now
+          });
+          if (missedInsertError) return json({ error:'Không lưu được trạng thái gọi nhỡ.' },500);
+          shouldLog = true;
+        } else if (prior.status === 'sent' || prior.status === 'accepted') {
+          const { data: changed, error: missedUpdateError } = await db.from('pz_call_push_invites')
+            .update({ status:'missed', updated_at:now, responded_at:now })
+            .eq('call_id',callId).in('status',['sent','accepted']).select('call_id').maybeSingle();
+          if (missedUpdateError) return json({ error:'Không cập nhật được trạng thái gọi nhỡ.' },500);
+          shouldLog = !!changed;
+        }
+        if (shouldLog) {
+          const logPayload = { from:String(caller.id), name:String(caller.display_name || 'Thành viên'), directTo:String(targetId),
+            kind:'call_log', callStatus:'missed', callVideo:!!input.video, callId,
+            text:'Gọi nhỡ', messageId:crypto.randomUUID(), sentAt:now };
+          const { error: logError } = await db.from('pz_room_events').insert({
+            court_code:caller.court_code, room_code:caller.room_code, member_id:caller.id, event_type:'chat', payload:logPayload
+          });
+          if (logError) return json({ error:'Đã ghi nhận cuộc gọi nhỡ nhưng không lưu được nhật ký chat.' },500);
+        }
+        return json({ ok:true, sent:0, failed:0, skipped:reason, status:'missed' });
+      };
+      if (recipientError || !recipient || recipient.id === caller.id) return await recordMissedForTarget('recipient_unavailable');
+      // Recipient may have left the room or signed out. Their persistent member row
+      // and verified phone remain the identity anchor for the push notification.
+      if (String(recipient.room_code) !== String(caller.room_code)) return await recordMissedForTarget('recipient_not_in_call_room');
       // Do not infer foreground state from last_seen: browsers can suspend a PWA
       // immediately after a heartbeat. Always deliver; the Service Worker suppresses
       // a duplicate system notification only when a PEAKZONE window is visible/focused.
