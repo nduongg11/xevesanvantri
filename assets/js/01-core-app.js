@@ -959,7 +959,10 @@
             if (!key || !room) return null;
             const vault = loadGuestVault();
             const saved = vault[key];
-            let existing = (state.players || []).find(p => p.roomId === room.id && _pzDigitsOf(p.phone) === key);
+            // Reuse the existing venue/room player row for the same normalized phone.
+            // A browser logout is not a new athlete registration and must not create a
+            // second player ID for the same person in the same room.
+            let existing = (state.players || []).find(p => String(p.roomId) === String(room.id) && _pzDigitsOf(p.phone) === key);
             const anyRecord = (state.players || []).find(p => _pzDigitsOf(p.phone) === key);
             if (!existing && (saved || anyRecord)) {
                 const src = saved || anyRecord;

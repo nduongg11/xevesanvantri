@@ -22,7 +22,7 @@
   const ownerCacheLoaded = new Set(); // các phòng đã tải danh sách bằng token chủ sân
   let ownerHubOpen = false;
   let me = null;                    // { court, room, phone, sessionId, token, id, ready }
-  let channel = null, tab = 'list', joining = false, blockedSession = '';
+  let channel = null, dmChannel = null, tab = 'list', joining = false, blockedSession = '';
   let memberView = 'all', ownerView = 'all';
   let cursor = null, pulling = false, pullAgain = false, noServer = false;
   let pendingRealtimeEventFloor = null, pendingRealtimeNeedsOverlap = false;
@@ -575,6 +575,7 @@
     hangUp();
     if (tellServer) rpc('pz_lobby_leave', { p_token: token }).catch(fail);
     if (channel) { sbClient.removeChannel(channel); channel = null; }
+    if (dmChannel) { sbClient.removeChannel(dmChannel); dmChannel = null; }
     me = null; keep(); chats.length = 0; cursor = null; rtcSeen.clear(); muted = new Set(); myMemberAliases = new Set(); game = null; invite = null; activeChatPeer='group'; chatSearch=''; messageSearch=''; replyDraft=null; chatReadMarkers.clear(); if($('pzlVoicePreview')){$('pzlVoicePreview').hidden=true;$('pzlVoicePreview').innerHTML='';}
     if ($('pzl')) $('pzl').hidden = true;
   }
@@ -729,6 +730,12 @@
   /* ---------- Kênh trực tiếp của phòng ---------- */
   function connect() {
     if (channel) sbClient.removeChannel(channel);
+    if (dmChannel) sbClient.removeChannel(dmChannel);
+    // A venue-wide ID-only channel wakes clients in other rooms; message content
+    // is always fetched through pz_room_pull, which verifies both chat participants.
+    dmChannel = sbClient.channel(`pz-dm:${me.court}`, { config: { broadcast: { self:false } } })
+      .on('broadcast', { event:'d' }, ({ payload }) => receiveRealtimeChatEvent(payload || {}))
+      .subscribe(status => { if (status === 'SUBSCRIBED') pull(); });
     channel = sbClient.channel(`pz-room:${me.court}:${me.room}`, { config: { broadcast: { self: false } } })
       .on('broadcast', { event: 'g' }, ({ payload }) => onGame(payload))
       .on('broadcast', { event: 'rtc' }, ({ payload }) => {
@@ -785,35 +792,54 @@
     };
     const message = messages[status] || `Máy chủ chưa lưu tin nhắn (mã: ${status}). Hãy kiểm tra kết nối và SQL42.`;
     if (status === 'muted') { toast(message, 'error'); await pull(); return false; }
-    throw new Error(message);
+    const error = new Error(message);
+    error.code = status;
+    throw error;
   }
-  const signal = payload => {
-    if (!me) return Promise.resolve();
-    return post('rtc', payload).then(async result => {
-      if (payload?.type === 'call-invite' && payload?.to && payload?.callId) {
-        const call = { toMemberId:String(payload.to), callId:String(payload.callId), video:payload.video !== false };
-        try { if (typeof window.pzSendNativeCallPush === 'function') await window.pzSendNativeCallPush(call); }
-        catch (nativePushError) { console.warn('[PeakZone native call push]', nativePushError); }
-        // Always try Web Push too: one account may have a native app and a separate
-        // Home Screen PWA device. The Service Worker suppresses the alert on a
-        // visible/focused PEAKZONE window to avoid duplicate foreground prompts.
-        try { if (typeof window.pzSendCallPush === 'function') await window.pzSendCallPush(call); }
-        catch (webPushError) { console.warn('[PeakZone Web Push fallback]', webPushError); }
-      }
-      if (payload?.type === 'call-cancel' && payload?.to && payload?.callId) {
-        const call = { toMemberId:String(payload.to), callId:String(payload.callId) };
-        let nativeResult = null;
-        try { if (typeof window.pzCancelNativeCallPush === 'function') nativeResult = await window.pzCancelNativeCallPush(call); }
-        catch (nativeCancelError) { console.warn('[PeakZone native call cancel]', nativeCancelError); }
-        // Cancel both channels: the same account may have a native phone and a separate PWA device.
-        // Sending a cancel to a device without a matching notification is harmless.
-        if (typeof window.pzCancelCallPush === 'function') {
-          try { await window.pzCancelCallPush(call); }
-          catch (webCancelError) { console.warn('[PeakZone Web Push cancel]', webCancelError); }
-        }
-      }
-      return result;
-    }).catch(fail);
+  const signal = async payload => {
+    if (!me) return false;
+    const isCallInvite = payload?.type === 'call-invite' && payload?.to && payload?.callId;
+    const isCallCancel = payload?.type === 'call-cancel' && payload?.to && payload?.callId;
+    const callStatus = payload?.type === 'call-accept' ? 'accepted'
+      : (payload?.type === 'call-reject' || payload?.type === 'reject') ? 'declined'
+      : payload?.type === 'call-cancel' ? 'cancelled' : '';
+    if (callStatus && payload?.callId && typeof window.pzUpdateCallStatus === 'function') {
+      try { await window.pzUpdateCallStatus({ callId:String(payload.callId) }, callStatus); }
+      catch (statusError) { console.warn('[PeakZone call status]', statusError); }
+    }
+
+    // Persist the push invite before broadcasting RTC so an immediate accept/reject
+    // can always find the matching invitation row.
+    if (isCallInvite) {
+      const call = { toMemberId:String(payload.to), callId:String(payload.callId), video:payload.video !== false };
+      let nativeResult = null, webResult = null;
+      try { if (typeof window.pzSendNativeCallPush === 'function') nativeResult = await window.pzSendNativeCallPush(call); }
+      catch (nativePushError) { console.warn('[PeakZone native call push]', nativePushError); }
+      try { if (typeof window.pzSendCallPush === 'function') webResult = await window.pzSendCallPush(call); }
+      catch (webPushError) { console.warn('[PeakZone Web Push]', webPushError); }
+      const sent = Number(nativeResult?.sent || 0) + Number(webResult?.sent || 0);
+      if (sent > 0) toast('Đã gửi lời mời gọi đến thiết bị của người nhận.', 'success');
+      else if (member(payload.to)?.former) toast('Đã tạo lời mời. Thiết bị người nhận cần còn phiên PEAKZONE và đã bật thông báo.', 'warning');
+    }
+
+    let rtcResult = false, rtcError = null;
+    try { rtcResult = await post('rtc', payload); }
+    catch (error) {
+      if (!isCallInvite && !isCallCancel) throw error;
+      rtcError = error;
+      console.info('[PeakZone direct call] RTC relay unavailable; push delivery has been attempted.', error?.code || error?.message || error);
+    }
+    if (callStatus === 'declined' || callStatus === 'cancelled') pull();
+
+    if (isCallCancel) {
+      const call = { toMemberId:String(payload.to), callId:String(payload.callId) };
+      try { if (typeof window.pzCancelNativeCallPush === 'function') await window.pzCancelNativeCallPush(call); }
+      catch (nativeCancelError) { console.warn('[PeakZone native call cancel]', nativeCancelError); }
+      try { if (typeof window.pzCancelCallPush === 'function') await window.pzCancelCallPush(call); }
+      catch (webCancelError) { console.warn('[PeakZone Web Push cancel]', webCancelError); }
+    }
+    if (rtcError && !isCallInvite && !isCallCancel) throw rtcError;
+    return rtcResult;
   };
   let pullWarning = '';
   const INLINE_PUBLIC_CHAT_KINDS = new Set(['text','sticker','reaction','edit','pin','recall','poll_create','poll_vote','poll_close']);
@@ -844,6 +870,11 @@
       channel.send({ type: 'broadcast', event: 'chat', payload: signal })
         .then(result => { if (result && result !== 'ok') console.warn('[PeakZone chat broadcast]', result); })
         .catch(error => console.warn('[PeakZone chat broadcast]', error));
+    }
+    if (payload.directTo && dmChannel && !isPartialMedia) {
+      dmChannel.send({ type:'broadcast', event:'d', payload:{ eventId } })
+        .then(result => { if (result && result !== 'ok') console.warn('[PeakZone DM broadcast]', result); })
+        .catch(error => console.warn('[PeakZone DM broadcast]', error));
     }
     return true;
   }
@@ -1020,11 +1051,30 @@
   const isMyMemberId = id => !!me && (String(id) === String(me.id) || myMemberAliases.has(String(id)));
   let pastRoomMembersLoadedAt = 0;
   let pastRoomMembersBusy = false;
+  function contactGroupForMember(id) {
+    const key = String(id || '');
+    if (!key) return null;
+    return pastRoomMembers.find(e => String(e.id) === key || (Array.isArray(e.memberIds) && e.memberIds.map(String).includes(key))) || null;
+  }
+  function contactAliasIds(peerId) {
+    const key = String(peerId || '');
+    const group = contactGroupForMember(key);
+    return [...new Set([key, ...(Array.isArray(group?.memberIds) ? group.memberIds.map(String) : [])].filter(Boolean))];
+  }
+  function canonicalPeerId(peerId) {
+    const key = String(peerId || '');
+    const group = contactGroupForMember(key);
+    return group ? String(group.id) : key;
+  }
   const member = id => {
     if (!me) return null;
-    const base = (cache[me.room] || []).find(e => String(e.id) === String(id))
-      || pastRoomMembers.find(e => String(e.id) === String(id)) || null;
-    const profile = window.PZCommunityProfileForMember?.(id);
+    const key = String(id || '');
+    const group = contactGroupForMember(key);
+    const base = (cache[me.room] || []).find(e => String(e.id) === key)
+      || (group && (cache[me.room] || []).find(e => (group.memberIds || []).map(String).includes(String(e.id))))
+      || group
+      || pastRoomMembers.find(e => String(e.id) === key) || null;
+    const profile = window.PZCommunityProfileForMember?.(base?.id || key);
     return base && profile ? Object.assign({}, base, { avatar_url:profile.avatar_url, avatarUrl:profile.avatar_url }) : base;
   };
 
@@ -1182,9 +1232,8 @@
   function chatPeerName(peerId) {
     const entry = member(peerId);
     if (entry?.name) return String(entry.name);
-    const former = pastRoomMembers.find(x => String(x.id) === String(peerId));
-    if (former?.name) return former.name;
-    const last = chats.find(x => String(x.from) === String(peerId) || String(x.directTo) === String(peerId));
+    const aliases = contactAliasIds(peerId);
+    const last = chats.find(x => aliases.includes(String(x.from)) || aliases.includes(String(x.directTo)));
     return last?.name || 'Thành viên';
   }
   function chatPeerOnline(peerId) {
@@ -1192,7 +1241,10 @@
     return !!(entry && (entry.online === true || entry.online === 1 || entry.online === 'true' || entry.online === 't'));
   }
   function chatPeerMessages(peerId) {
-    return chats.filter(m => ['read','reaction','edit','pin'].includes(m.kind) ? false : ((isMyMemberId(m.from) && String(m.directTo) === String(peerId)) || (String(m.from) === String(peerId) && isMyMemberId(m.directTo))));
+    const aliases = contactAliasIds(peerId);
+    return chats.filter(m => !['read','reaction','edit','pin'].includes(m.kind)
+      && ((isMyMemberId(m.from) && aliases.includes(String(m.directTo)))
+        || (aliases.includes(String(m.from)) && isMyMemberId(m.directTo))));
   }
   async function refreshPastRoomMembers(force = false) {
     if (!me || pastRoomMembersBusy || (!force && Date.now() - pastRoomMembersLoadedAt < 30000)) return;
@@ -1202,7 +1254,9 @@
       const result = await rpcWithTimeout('pz_lobby_past_members', { p_token: token }, 12000);
       if (!me || me.token !== token || result?.status !== 'ok') return;
       pastRoomMembers = (Array.isArray(result.members) ? result.members : []).filter(x => x?.id).map(x => ({
-        id:String(x.id), name:String(x.name || 'Thành viên'), online:false, former:true, leftAt:x.leftAt || null
+        id:String(x.id), memberIds:Array.isArray(x.memberIds) ? [...new Set(x.memberIds.map(String).filter(Boolean))] : [String(x.id)],
+        name:String(x.name || 'Thành viên'), room_code:String(x.roomCode || ''), online:x.online === true,
+        former:x.former !== false, leftAt:x.leftAt || null
       }));
       pastRoomMembersLoadedAt = Date.now();
       renderConversations();
@@ -1224,8 +1278,10 @@
     return String(m.text || 'Tin nhắn').replace(/\s+/g,' ').slice(0,54);
   }
   function unreadCount(peerId) {
-    const marker = Number(chatReadMarkers.get(`${me?.id}|${peerId}`) || 0);
-    return chatPeerMessages(peerId).filter(m => String(m.from) === String(peerId) && isMyMemberId(m.directTo) && !['read','reaction','edit','pin'].includes(m.kind) && Number(m.eventId) > marker).length;
+    const canonical = canonicalPeerId(peerId), aliases = contactAliasIds(peerId);
+    const marker = Number(chatReadMarkers.get(`${me?.id}|${canonical}`) || chatReadMarkers.get(`${me?.id}|${peerId}`) || 0);
+    return chatPeerMessages(peerId).filter(m => aliases.includes(String(m.from)) && isMyMemberId(m.directTo)
+      && !['read','reaction','edit','pin'].includes(m.kind) && Number(m.eventId) > marker).length;
   }
   function renderConversations() {
     const box = $('pzlChatConversations');
@@ -1241,14 +1297,31 @@
     if (searchBox) searchBox.hidden = false;
     const latestByPeer = peer => chatPeerMessages(peer).filter(m => !['read','reaction','edit','pin'].includes(m.kind) && !isChatMessageHidden(m.messageId, hiddenSet)).slice().sort((a,b)=>chatMillis(b.sentAt)-chatMillis(a.sentAt))[0];
     const peopleById = new Map();
-    (cache[me.room] || []).filter(e => e && e.id && e.id !== me.id).forEach(e => peopleById.set(String(e.id), { ...e }));
-    pastRoomMembers.forEach(e => { if (!peopleById.has(String(e.id))) peopleById.set(String(e.id), { ...e, online:false, former:true }); });
-    // Keep previous private-message contacts searchable even after their old room roster row ages out.
+    // One thread per verified contact identity (phone hash), even when the person
+    // left/rejoined and received several lobby member UUIDs.
+    pastRoomMembers.forEach(group => {
+      const aliases = Array.isArray(group.memberIds) ? group.memberIds.map(String) : [String(group.id)];
+      const active = (cache[me.room] || []).find(e => aliases.includes(String(e.id)));
+      const row = { ...group, ...(active || {}), id:String(active?.id || group.id), memberIds:aliases,
+        name:String(active?.name || group.name || 'Thành viên'), room_code:String(active?.room_code || group.room_code || ''),
+        online:active ? !!active.online : !!group.online, former:active ? !active.online : !!group.former };
+      aliases.forEach(alias => peopleById.delete(alias));
+      peopleById.set(row.id, row);
+    });
+    (cache[me.room] || []).filter(e => e && e.id && !isMyMemberId(e.id)).forEach(e => {
+      const canonical = canonicalPeerId(e.id);
+      const current = peopleById.get(canonical);
+      if (current) { current.online = !!e.online; current.former = !e.online; current.name = e.name || current.name; }
+      else peopleById.set(String(e.id), { ...e, memberIds:[String(e.id)] });
+    });
+    // Keep previous private-message contacts searchable, merging all historic aliases.
     chats.forEach(m => {
       if (!m.directTo) return;
-      const peerId = isMyMemberId(m.from) ? String(m.directTo) : String(m.from || '');
-      if (!peerId || isMyMemberId(peerId) || peopleById.has(peerId)) return;
-      peopleById.set(peerId, { id:peerId, name:String(m.from) === peerId ? String(m.name || 'Thành viên') : chatPeerName(peerId), online:false, former:true });
+      const rawPeer = isMyMemberId(m.from) ? String(m.directTo) : String(m.from || '');
+      if (!rawPeer || isMyMemberId(rawPeer)) return;
+      const peerId = canonicalPeerId(rawPeer);
+      if (peopleById.has(peerId)) return;
+      peopleById.set(peerId, { id:peerId, memberIds:contactAliasIds(rawPeer), name:chatPeerName(rawPeer), online:false, former:true });
     });
     const people = [...peopleById.values()]
       .map(e => ({ ...e, ...(window.PZCommunityProfileForMember?.(e.id) || {}), __last: latestByPeer(e.id) }))
@@ -1283,7 +1356,8 @@
     const id = String(peerId || '');
     if (!id || id === 'group' || !me) return;
     const old = readChatLocal('head_peers', []);
-    const next = [id, ...(Array.isArray(old) ? old.map(String).filter(x => x !== id) : [])].slice(0, 5);
+    const canonical = canonicalPeerId(id);
+    const next = [canonical, ...(Array.isArray(old) ? old.map(x => canonicalPeerId(String(x))).filter(x => x !== canonical) : [])].slice(0, 5);
     writeChatLocal('head_peers', next);
     renderChatHeads();
   }
@@ -1307,7 +1381,7 @@
       if (!recent.has(peerId) || stamp > recent.get(peerId)) recent.set(peerId, stamp);
     });
     const recentIds = [...recent.entries()].sort((a,b) => b[1]-a[1]).map(x=>x[0]);
-    const merged = [...new Set([...(Array.isArray(stored) ? stored.map(String) : []), ...recentIds])];
+    const merged = [...new Set([...(Array.isArray(stored) ? stored.map(String) : []), ...recentIds].map(canonicalPeerId))];
     return merged.filter(id => id !== String(me.id) && !!member(id)).slice(0, 5);
   }
   function positionChatHeadsTray() {
@@ -1363,20 +1437,22 @@
     const messenger = $('pzlMessenger');
     if (!me || activeChatPeer === 'group' || tab !== 'chat' || $('pzlPane-chat')?.hidden || !messenger?.classList.contains('thread-open')) return;
     const peer = activeChatPeer;
-    const latest = chatPeerMessages(peer).filter(m => String(m.from) === String(peer) && isMyMemberId(m.directTo) && Number(m.eventId)>0)
+    const aliases = contactAliasIds(peer);
+    const latest = chatPeerMessages(peer).filter(m => aliases.includes(String(m.from)) && isMyMemberId(m.directTo) && Number(m.eventId)>0)
       .sort((a,b)=>Number(b.eventId)-Number(a.eventId))[0];
     if (!latest) return;
-    const key = `${me.id}|${peer}`;
+    const canonical = canonicalPeerId(peer);
+    const key = `${me.id}|${canonical}`;
     if (Number(chatReadMarkers.get(key)||0) >= Number(latest.eventId)) return;
     chatReadMarkers.set(key, Number(latest.eventId));
-    post('chat',{kind:'read',directTo:peer,readThroughEventId:Number(latest.eventId)})
+    post('chat',{kind:'read',directTo:String(latest.from),readThroughEventId:Number(latest.eventId)})
       .then(ok=>{if(!ok)chatReadMarkers.delete(key);})
       .catch(()=>chatReadMarkers.delete(key));
   }
   function openChatThread(peerId) {
     if (!me) return;
     if (peerId !== 'group' && !member(peerId) && !chats.some(m => String(m.from) === String(peerId) || String(m.directTo) === String(peerId))) return toast('Không tìm thấy thành viên trong lịch sử phòng.', 'warning');
-    activeChatPeer = peerId || 'group';
+    activeChatPeer = peerId === 'group' ? 'group' : canonicalPeerId(peerId || '');
     if (activeChatPeer === 'group') markGroupChatEntered();
     if (activeChatPeer !== 'group') rememberChatHeadPeer(activeChatPeer);
     restoreChatThreadLocal(activeChatPeer);
@@ -1662,7 +1738,8 @@
     const stickerEmoji = sticker && CHAT_STICKERS.includes(sticker[1]) ? sticker[1] : '';
     const stickerImage = sticker ? CHAT_IMAGE_STICKER_MAP.get(sticker[1]) : null;
     const isStickerMessage = !!(stickerEmoji || stickerImage);
-    const body = m.recalled ? '<div class="pzl-chat-recalled">↶ Tin nhắn đã thu hồi</div>'
+    const body = m.kind === 'call_log' ? `<div style="text-align:center;padding:7px 12px;border:1px solid #64748b55;border-radius:999px;background:#0f172a;color:#cbd5e1;font-size:13px;font-weight:700">${h(m.callStatus === 'declined' ? '📵 Người nhận từ chối' : m.callStatus === 'missed' ? '📞 Gọi nhỡ' : m.text || '📞 Cuộc gọi')}</div>`
+      : m.recalled ? '<div class="pzl-chat-recalled">↶ Tin nhắn đã thu hồi</div>'
       : m.poll ? pollCardHtml(m)
       : (stickerImage ? `<div class="pzl-chat-sticker-image"><img src="${h(stickerImage.file)}" alt="${h(stickerImage.label)}" title="${h(stickerImage.label)}" loading="lazy" decoding="async"></div>`
       : stickerEmoji ? `<div class="pzl-chat-sticker" aria-label="Nhãn dán">${h(stickerEmoji)}</div>`
@@ -1680,7 +1757,7 @@
     const readKey = `${m.directTo}|${me.id}`;
     const read = mine && m.directTo && Number(chatReadMarkers.get(readKey)||0)>=Number(m.eventId) ? '<span class="pzl-chat-read">Đã xem</span>' : '';
     const menuKey = String(m.messageId || (m.eventId ? `event-${m.eventId}` : ''));
-    const messageMenu = `<div class="pzl-message-actions"><button type="button" data-chat-reply="${h(m.messageId)}" title="Trả lời" aria-label="Trả lời">↩</button><button type="button" data-chat-react-menu="${h(m.messageId)}" title="Thả cảm xúc" aria-label="Thả cảm xúc">☺</button><button type="button" data-chat-more-menu="${h(menuKey)}" title="Thêm thao tác" aria-label="Thêm thao tác">⋯</button></div><div class="pzl-message-more" data-message-more="${h(menuKey)}"${openChatMoreMessage === menuKey ? '' : ' hidden'}>${canEdit?`<button type="button" data-chat-edit="${h(m.messageId)}">✏️ Sửa tin nhắn</button>`:''}<button type="button" data-chat-copy="${h(m.messageId)}">📋 Sao chép</button><button type="button" data-chat-forward="${h(m.messageId)}">↗ Chuyển tiếp</button><button type="button" data-chat-favorite="${h(m.messageId)}">${favorite?'★ Bỏ quan trọng':'☆ Đánh dấu quan trọng'}</button><button type="button" data-chat-pin="${h(m.messageId)}">${m.pinned?'📌 Bỏ ghim':'📌 Ghim tin nhắn'}</button><button type="button" data-chat-delete="${h(m.messageId)}">🗑 Xóa ở phía tôi</button>${canRecall?`<button type="button" class="danger" data-chat-recall="${h(m.messageId)}">↶ Thu hồi với mọi người</button>`:''}</div><div class="pzl-reaction-menu" data-reaction-menu="${h(m.messageId)}" hidden>${['👍','❤️','😂','😮','😢','👏'].map(e=>`<button type="button" data-chat-reaction="${e}" data-message-id="${h(m.messageId)}" aria-label="Thả ${e}">${e}</button>`).join('')}</div>`;
+    const messageMenu = m.kind === 'call_log' ? '' : `<div class="pzl-message-actions"><button type="button" data-chat-reply="${h(m.messageId)}" title="Trả lời" aria-label="Trả lời">↩</button><button type="button" data-chat-react-menu="${h(m.messageId)}" title="Thả cảm xúc" aria-label="Thả cảm xúc">☺</button><button type="button" data-chat-more-menu="${h(menuKey)}" title="Thêm thao tác" aria-label="Thêm thao tác">⋯</button></div><div class="pzl-message-more" data-message-more="${h(menuKey)}"${openChatMoreMessage === menuKey ? '' : ' hidden'}>${canEdit?`<button type="button" data-chat-edit="${h(m.messageId)}">✏️ Sửa tin nhắn</button>`:''}<button type="button" data-chat-copy="${h(m.messageId)}">📋 Sao chép</button><button type="button" data-chat-forward="${h(m.messageId)}">↗ Chuyển tiếp</button><button type="button" data-chat-favorite="${h(m.messageId)}">${favorite?'★ Bỏ quan trọng':'☆ Đánh dấu quan trọng'}</button><button type="button" data-chat-pin="${h(m.messageId)}">${m.pinned?'📌 Bỏ ghim':'📌 Ghim tin nhắn'}</button><button type="button" data-chat-delete="${h(m.messageId)}">🗑 Xóa ở phía tôi</button>${canRecall?`<button type="button" class="danger" data-chat-recall="${h(m.messageId)}">↶ Thu hồi với mọi người</button>`:''}</div><div class="pzl-reaction-menu" data-reaction-menu="${h(m.messageId)}" hidden>${['👍','❤️','😂','😮','😢','👏'].map(e=>`<button type="button" data-chat-reaction="${e}" data-message-id="${h(m.messageId)}" aria-label="Thả ${e}">${e}</button>`).join('')}</div>`;
     const markers = `${m.edited ? '<small class="pzl-chat-edited">· đã sửa</small>' : ''}${m.pinned ? '<small class="pzl-chat-pinned">📌 Đã ghim</small>' : ''}${favorite ? '<small class="pzl-chat-favorite">⭐ Quan trọng</small>' : ''}`;
     const sendState = m.pending ? '<span class="pzl-chat-pending">· Đang gửi…</span>' : '';
     const senderAvatar = !mine ? window.PZCommunityProfileForMember?.(m.from)?.avatar_url : '';
@@ -1688,7 +1765,9 @@
   }
   function chatMessageInActiveThread(m) {
     if (activeChatPeer === 'group') return !m.directTo;
-    return (isMyMemberId(m.from) && String(m.directTo) === String(activeChatPeer)) || (String(m.from) === String(activeChatPeer) && isMyMemberId(m.directTo));
+    const aliases = contactAliasIds(activeChatPeer);
+    return (isMyMemberId(m.from) && aliases.includes(String(m.directTo)))
+      || (aliases.includes(String(m.from)) && isMyMemberId(m.directTo));
   }
   function appendChatMessage(m) {
     if (loadingChatHistory || !me || !m) return;
@@ -1754,7 +1833,10 @@
     }
     const titleEl = $('pzlChatHeaderTitle'); if (titleEl) titleEl.textContent = title;
     const headerCallActions = $('pzlChatHeaderActions');
-    if (headerCallActions) headerCallActions.hidden = activeChatPeer === 'group' || !!member(activeChatPeer)?.former || !member(activeChatPeer);
+    if (headerCallActions) {
+      const callPeer = activeChatPeer === 'group' ? null : member(activeChatPeer);
+      headerCallActions.hidden = activeChatPeer === 'group' || !callPeer || (callPeer.room_code && String(callPeer.room_code) !== String(me.room));
+    }
     if (live) live.textContent = activeChatPeer === 'group' ? `${onlineCount} đang online` : (chatPeerOnline(activeChatPeer) ? 'Đang online' : 'Không hoạt động');
     if (subtitle) subtitle.textContent = activeChatPeer === 'group' ? `Nhóm chung · ${onlineCount} thành viên đang hoạt động` : (member(activeChatPeer)?.former ? 'Tin nhắn riêng tư · Thành viên đã rời phòng; họ xem được khi vào lại PEAKZONE' : 'Tin nhắn riêng tư · Chỉ hai người nhìn thấy');
     const composer = $('pzlText'); if (composer) composer.placeholder = activeChatPeer === 'group' ? 'Nhắn tin cho cả sảnh…' : `Nhắn riêng cho ${title}…`;
@@ -2397,6 +2479,7 @@
   const incomingCallPrompts = new Set();
   const incomingCallPromptFinish = new Map();
   let pendingDirectCall = null;
+  let incomingCallForAccept = null;
   const nativeAcceptedCallIds = new Set();
   const nativeEndRequestedCallIds = new Set();
   let activeNativeCallId = '';
@@ -2656,6 +2739,7 @@
         if (liveKitRoom && liveKitMode === 'direct' && directCallPeerId === callerId) return;
         if (liveKitRoom || connectingCall) return;
         directCallPeerName = String(detail.callerName || member(callerId)?.name || 'Thành viên');
+        incomingCallForAccept = { id:callerId, callId:String(detail.callId || activeNativeCallId || '') };
         show('call');
         await callUp(detail.video !== false, '', callerId, 'direct');
       };
@@ -3308,6 +3392,18 @@
     });
   }
 
+  async function waitForDirectCallDecision(callId, timeoutMs = 45000) {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      const result = typeof window.pzGetCallStatus === 'function'
+        ? await window.pzGetCallStatus(callId).catch(() => null) : null;
+      const status = String(result?.status || '');
+      if (status === 'accepted' || status === 'declined' || status === 'missed' || status === 'cancelled' || status === 'failed' || status === 'expired') return status;
+      await new Promise(resolve => setTimeout(resolve, 1300));
+    }
+    return 'timeout';
+  }
+
   async function callUp(video, targetId = '', acceptFrom = '', callMode = '') {
     if (liveKitRoom || connectingCall) return toast('Bạn đang ở trong một cuộc gọi.', 'info');
     if (!me?.token) return toast('Hãy vào phòng Trà đá Vân Trì trước khi gọi.', 'error');
@@ -3322,7 +3418,30 @@
     directCallPeerName = mode === 'direct' ? (member(target)?.name || chatPeerName(target) || 'Cuộc gọi riêng') : '';
     renderCall(); updateMeetHeader(); ensureLiveKitStyles();
     let room = null;
+    let outgoingCallId = '';
     try {
+      if (targetId) {
+        // Ring/push first. A former member re-enters with their existing guest session
+        // from the notification before the LiveKit token is requested.
+        outgoingCallId = window.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
+        pendingDirectCall = { id:target, callId:outgoingCallId, video:!!video, timer:null };
+        await signal({ type:'call-invite', to:target, video:!!video, callId:outgoingCallId });
+        if (tab !== 'call') show('call');
+        const decision = await waitForDirectCallDecision(outgoingCallId, 45000);
+        if (decision !== 'accepted') {
+          pull();
+          if (decision === 'timeout' || decision === 'expired' || decision === 'failed' || decision === 'missed') {
+            try { await window.pzUpdateCallStatus?.({ callId:outgoingCallId }, 'missed'); } catch (_) {}
+            try { await signal({ type:'call-cancel', to:target, callId:outgoingCallId }); } catch (_) {}
+            toast('Gọi nhỡ. Người nhận không trả lời hoặc cuộc gọi không kết nối được.', 'info');
+          } else if (decision === 'declined') toast('Người nhận từ chối cuộc gọi.', 'info');
+          else toast('Cuộc gọi đã được hủy.', 'info');
+          clearPendingDirectCall();
+          show('chat');
+          return;
+        }
+      }
+
       const LK = await loadLiveKitClient();
       const access = await requestLiveKitAccess(target);
       const cameraResolution = LK.VideoPresets?.h1080?.resolution || LK.VideoPresets?.h720?.resolution || { width: 1280, height: 720, frameRate: 30 };
@@ -3332,10 +3451,7 @@
         disconnectOnPageLeave: true,
         audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         videoCaptureDefaults: { resolution: cameraResolution, facingMode: 'user' },
-        videoPublishDefaults: {
-          simulcast: true,
-          videoEncoding: { maxBitrate: 2800000, maxFramerate: 30 }
-        }
+        videoPublishDefaults: { simulcast: true, videoEncoding: { maxBitrate: 2800000, maxFramerate: 30 } }
       };
       room = new LK.Room(roomOptions);
       liveKitRoom = room;
@@ -3343,78 +3459,57 @@
       room.prepareConnection?.(access.url, access.token);
       await room.connect(access.url, access.token);
       if (mode === 'direct' && target) {
-        // Even if another token is accidentally issued for this room, only the
-        // invited peer can subscribe to this device's microphone/camera tracks.
-        try {
-          room.localParticipant.setTrackSubscriptionPermissions(false, [
-            { participantIdentity: target, allowAll: true }
-          ]);
-        } catch (permissionError) { console.warn('[PeakZone direct call track permissions]', permissionError); }
+        try { room.localParticipant.setTrackSubscriptionPermissions(false, [{ participantIdentity:target, allowAll:true }]); }
+        catch (permissionError) { console.warn('[PeakZone direct call track permissions]', permissionError); }
       }
       try { await room.localParticipant.setName?.(myName()); } catch (_) {}
       if (video && typeof room.localParticipant.enableCameraAndMicrophone === 'function') {
-        // LiveKit 2.26.3 combines camera + microphone capture so the browser can
-        // present one permission dialog for a video call.
         await room.localParticipant.enableCameraAndMicrophone();
       } else {
         await room.localParticipant.setMicrophoneEnabled(true);
         if (video) {
-          try {
-            await room.localParticipant.setCameraEnabled(true, { resolution: cameraResolution, facingMode: 'user' }, {
-              simulcast: true,
-              videoEncoding: { maxBitrate: 2800000, maxFramerate: 30 }
-            });
-          }
-          catch (cameraError) {
-            console.warn('[PeakZone LiveKit camera]', cameraError);
-            toast('Chưa bật được camera; bạn vẫn có thể tiếp tục gọi thoại.', 'warning');
-          }
+          try { await room.localParticipant.setCameraEnabled(true, { resolution:cameraResolution, facingMode:'user' }, { simulcast:true, videoEncoding:{maxBitrate:2800000,maxFramerate:30} }); }
+          catch (cameraError) { console.warn('[PeakZone LiveKit camera]', cameraError); toast('Chưa bật được camera; bạn vẫn có thể tiếp tục gọi thoại.', 'warning'); }
         }
       }
       syncLiveKitLocalMirror();
       for (const participant of room.remoteParticipants.values()) {
         if (!isAllowedLiveKitParticipant(participant)) {
-          for (const publication of participant?.trackPublications?.values?.() || []) {
-            try { publication.setSubscribed?.(false); } catch (_) {}
-          }
+          for (const publication of participant?.trackPublications?.values?.() || []) { try { publication.setSubscribed?.(false); } catch (_) {} }
           continue;
         }
         ensureLiveKitParticipantTile(participant, 'Đã vào phòng · đang chờ media');
         requestHighRemoteVideoQuality(participant);
-        for (const publication of participant.trackPublications.values()) {
-          if (publication.track) attachLiveKitRemoteTrack(publication.track, participant, publication);
-        }
+        for (const publication of participant.trackPublications.values()) if (publication.track) attachLiveKitRemoteTrack(publication.track, participant, publication);
       }
       if (targetId) {
-        const callId = window.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
-        pendingDirectCall = { id: target, callId, video: !!video, timer: setTimeout(() => {
-          if (pendingDirectCall?.id !== target) return;
-          signal({ type: 'call-cancel', to: target, callId });
-          clearPendingDirectCall();
-          hangUp(false);
-          show('chat');
-          toast('Người nhận chưa trả lời cuộc gọi.', 'info');
-        }, 45000) };
-        await signal({ type: 'call-invite', to: target, video: !!video, callId });
+        // The invite has already been accepted and persisted above; do not send a second invite.
+        if (!pendingDirectCall) pendingDirectCall = { id:target, callId:outgoingCallId, video:!!video, timer:null };
       } else if (acceptFrom) {
-        await signal({ type: 'call-accept', to: String(acceptFrom), video: !!video });
+        const acceptedCallId = String(incomingCallForAccept?.callId || '');
+        await signal({ type:'call-accept', to:String(acceptFrom), video:!!video, ...(acceptedCallId ? { callId:acceptedCallId } : {}), ...selfMediaState() });
+        incomingCallForAccept = null;
       } else {
-        await signal({ type: 'hello', video: !!video });
+        await signal({ type:'hello', video:!!video, ...selfMediaState() });
       }
       renderCall(); updateMeetHeader();
       if (tab !== 'call') show('call');
       toast(mode === 'direct' ? 'Đã kết nối phòng gọi riêng.' : 'Đã tham gia phòng gọi chung.', 'success');
     } catch (error) {
       console.warn('[PeakZone LiveKit connect]', error);
-      if (room && liveKitRoom === room) {
-        liveKitRoom = null;
-        try { room.disconnect(); } catch (_) {}
+      if (outgoingCallId) {
+        try { await window.pzUpdateCallStatus?.({ callId:outgoingCallId }, 'missed'); } catch (_) {}
+        try { await signal({ type:'call-cancel', to:target, callId:outgoingCallId }); } catch (_) {}
+        toast('Gọi nhỡ. Không kết nối được cuộc gọi.', 'warning');
+      } else {
+        const message = String(error?.message || 'Không kết nối được LiveKit.');
+        toast(message, 'error');
       }
+      clearPendingDirectCall();
+      if (room && liveKitRoom === room) { liveKitRoom = null; try { room.disconnect(); } catch (_) {} }
       stream?.getTracks?.().forEach(track => { try { track.stop(); } catch (_) {} });
       stream = null; screenStream = null; screenTrack = null;
       peers.clear(); mediaStates.clear(); liveKitRemoteStreams.clear(); liveKitRemoteScreenStreams.clear(); directCallPeerId = ''; directCallPeerName = ''; liveKitMode = 'group';
-      const message = String(error?.message || 'Không kết nối được LiveKit.');
-      toast(message, 'error');
       renderCall(); updateMeetHeader();
       if (tab === 'call') show('list');
     } finally {
@@ -3442,6 +3537,7 @@
         if (liveKitRoom && liveKitMode === 'direct' && directCallPeerId === id) hangUp(false);
         if (tab === 'call') show('chat');
       }
+      pull();
       toast(`${message.name || 'Thành viên'} không nhận cuộc gọi.`, 'info');
       return;
     }
@@ -3462,6 +3558,7 @@
         // overlay a second JavaScript prompt; answer from CallKit/CallStyle starts LiveKit.
         if (acceptedByNative && !liveKitRoom && !connectingCall) {
           directCallPeerName = String(message.name || member(id)?.name || 'Thành viên');
+          incomingCallForAccept = { id, callId };
           show('call');
           await callUp(message.video !== false, '', id, 'direct');
         }
@@ -3470,21 +3567,23 @@
       notifyPhone(`${message.name || member(id)?.name || 'Thành viên'} đang gọi bạn`, message.video === false ? 'Cuộc gọi thoại đến' : 'Cuộc gọi video đến', `pz-call-${id}`);
       if (acceptedByNative && !liveKitRoom && !connectingCall) {
         directCallPeerName = String(message.name || member(id)?.name || 'Thành viên');
+        incomingCallForAccept = { id, callId };
         show('call');
         await callUp(message.video !== false, '', id, 'direct');
         return;
       }
       if (liveKitRoom && liveKitMode === 'direct' && directCallPeerId === id && activeNativeCallId === callId) return;
       if (liveKitRoom || connectingCall || incomingCallPrompts.has(id)) {
-        await signal({ type: 'call-reject', to: id });
+        await signal({ type: 'call-reject', to: id, callId });
         return;
       }
       incomingCallPrompts.add(id);
       try {
         const wantsVideo = message.video !== false;
+        incomingCallForAccept = { id, callId };
         const accepted = await promptIncomingCall(message.name || member(id)?.name || 'Thành viên', wantsVideo, false, id);
         if (accepted) { directCallPeerName = String(message.name || member(id)?.name || 'Thành viên'); show('call'); await callUp(wantsVideo, '', id, 'direct'); }
-        else await signal({ type: 'call-reject', to: id });
+        else { incomingCallForAccept = null; await signal({ type: 'call-reject', to: id, callId }); }
       } finally { incomingCallPrompts.delete(id); }
       return;
     }
@@ -4819,12 +4918,14 @@
         if (!response.ok || !result.ok || !result.call) throw new Error(result.error || 'Cuộc gọi đã kết thúc hoặc hết thời gian chờ.');
         const call = result.call;
         if (Date.parse(call.expires_at) <= Date.now()) throw new Error('Cuộc gọi đã hết thời gian chờ.');
+        incomingCallForAccept = { id:String(call.caller_member_id), callId:pzCallDeepLink };
         const accepted = await promptIncomingCall(call.caller_name, call.video === true, false, call.caller_member_id);
         if (accepted) {
           directCallPeerName = String(call.caller_name || 'Thành viên');
           show('call');
           await callUp(call.video === true, '', String(call.caller_member_id), 'direct');
         } else {
+          incomingCallForAccept = null;
           await signal({type:'call-reject',to:String(call.caller_member_id),callId:pzCallDeepLink});
         }
         try { sessionStorage.setItem(key, '1'); } catch (_) {}
