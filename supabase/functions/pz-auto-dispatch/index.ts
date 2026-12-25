@@ -61,7 +61,7 @@ function syncLobbyPlayers(state: any, room: any, members: any[]) {
       p = {
         id: `p_lb_${room.id}_${phone}`, roomId: room.id, name: e.display_name || 'Khách', phone,
         level: old.level || 'Trung Bình', group: old.group || '', gender: old.gender || 'U',
-        ticketStartedAt: Date.now(), won: 0, lost: 0, redeemed: 0, playedCount: 0,
+        ticketStartedAt: (e.queue_started_at ? Date.parse(e.queue_started_at) : 0) || Date.now(), won: 0, lost: 0, redeemed: 0, playedCount: 0,
         approved: true, ticketPaid: false, ticketPaidAmt: 0, lostPaid: 0, waterPaidAmt: 0,
         redeemHistory: [], lastFinishedAt: 0, viaLobby: true,
       };
@@ -146,7 +146,7 @@ Deno.serve(async (req) => {
       continue; // Fail closed: do not auto-create matches if the mode cannot be verified.
     }
     if (mode.social_lounge === true) {
-      const { error } = await supabase.from('pz_lobby_members').update({ ready: false })
+      const { error } = await supabase.from('pz_lobby_members').update({ ready: false, queue_status: 'completed', queue_started_at: null })
         .eq('court_code', courtCode).is('left_at', null);
       summary.push({ court_code: courtCode, skipped: 'social_lounge', ready_reset: !error, error: error?.message });
       continue;
@@ -162,7 +162,7 @@ Deno.serve(async (req) => {
       state.players = Array.isArray(state.players) ? state.players : [];
       state.matches = Array.isArray(state.matches) ? state.matches : [];
       const { data: members, error: memberError } = await supabase.from('pz_lobby_members')
-        .select('id,room_code,phone,display_name,ready,last_seen,left_at')
+        .select('id,room_code,phone,display_name,ready,last_seen,left_at,queue_status,queue_started_at')
         .eq('court_code', courtCode).is('left_at', null);
       if (memberError) throw memberError;
       let changed = false, matchesMade = 0;
@@ -170,10 +170,11 @@ Deno.serve(async (req) => {
         const roomCode = str(room.code).toUpperCase();
         const roomMembers = (members || []).filter((m: any) => str(m.room_code).toUpperCase() === roomCode)
           .map((m: any) => ({ ...m, online: Date.now() - new Date(m.last_seen).getTime() <= 60000 }));
-        // Preserve the app's 60-second online rule. Offline-but-live sessions are not eligible.
-        const eligibleMembers = roomMembers.filter((m: any) => m.ready && m.online);
+        // Participation is server-persisted in `ready`; online is display-only.
+        // An offline player remains eligible until they explicitly pause, leave, or are removed by the owner.
+        const eligibleMembers = roomMembers.filter((m: any) => m.ready && !room?.kicked?.[digits(m.phone)]);
         const allRoomMembers = roomMembers.map((m: any) => ({ ...m, ready: !!m.ready }));
-        // syncRoom historically imports ready members, then getSmartQueue filters by online.
+        // Import participation state independently from connection presence.
         if (syncLobbyPlayers(state, room, allRoomMembers)) changed = true;
         const readyPhones = new Set(eligibleMembers.map((m: any) => digits(m.phone)));
         for (const p of state.players) if (p.roomId === room.id && p.viaLobby) p._lobbyReady = readyPhones.has(digits(p.phone));
