@@ -74,22 +74,22 @@
       .pzb-player-card.black .pzb-player-badge{background:linear-gradient(145deg,#69716f,#202829);color:#fff;border:1px solid #99a49e}
       .pzb-player-meta{min-width:0;display:grid;gap:2px}.pzb-player-meta b{font-size:.82rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pzb-player-meta small{font-size:.67rem;color:#c1d0c3;letter-spacing:.04em}
       .pzb-chess-wrap{background:#101a16;border:1px solid #405747;border-radius:12px;padding:9px;max-width:680px;margin:0 auto;box-shadow:0 8px 20px #0005}
-      /* Chess board: cream + green squares, carved-piece contrast and edge coordinates. */
-      .pzb-board{display:grid;gap:0;background:#293d2b;border:7px solid #32472e;border-radius:8px;overflow:hidden;aspect-ratio:1;box-shadow:0 8px 20px #0007,inset 0 0 0 2px #d8d7a9}
-      .pzb-square{position:relative;display:grid;place-items:center;border-radius:0!important;padding:0!important;min-width:0;aspect-ratio:1;background:#edf0d5;color:#17202a;font-size:clamp(27px,7.5vw,62px);line-height:1;overflow:hidden}
-      .pzb-square.dark{background:#789657}.pzb-square.selected{outline:4px solid #facc15;outline-offset:-4px}.pzb-square.target{box-shadow:inset 0 0 0 4px #16a34a}
-      .pzb-square i{position:relative;z-index:1;font-family:"DejaVu Sans","Segoe UI Symbol",serif;font-style:normal;font-weight:900;line-height:1;filter:drop-shadow(0 3px 1px #0008);-webkit-text-stroke:.75px #263238;transform:translateY(-1%)}
-      .pzb-square i.b{color:#55585a;text-shadow:0 1px 0 #d7d8cc,0 0 2px #171717,0 3px 2px #0009}
-      .pzb-square i.w{color:#fffdf1;-webkit-text-stroke:1.2px #58605a;text-shadow:0 1px 0 #fff,0 3px 2px #0008,1px 0 1px #59615b,-1px 0 1px #59615b}
-      .pzb-coordinate{position:absolute;z-index:2;pointer-events:none;font:700 clamp(8px,1.35vw,12px)/1 Georgia,serif;opacity:.8}
+      /* Chess.com-inspired board: accurate green/cream palette and large carved Unicode pieces. */
+      .pzb-board{display:grid;gap:0;background:#769656;border:7px solid #536f42;border-radius:8px;overflow:hidden;aspect-ratio:1;box-shadow:0 8px 20px #0007,inset 0 0 0 2px #d7dfc3;container-type:inline-size}
+      .pzb-square{position:relative;display:grid;place-items:center;box-sizing:border-box;border-radius:0!important;padding:0!important;margin:0!important;min-width:0;min-height:0;aspect-ratio:1;background-color:#eeeed2!important;color:#17202a;font-size:clamp(24px,6vw,54px);line-height:1;overflow:hidden;appearance:none;-webkit-appearance:none}
+      .pzb-square.dark{background-color:#769656!important}.pzb-square.selected{outline:4px solid #facc15;outline-offset:-4px}.pzb-square.target{box-shadow:inset 0 0 0 4px #16a34a}
+      .pzb-square i{position:relative;z-index:1;display:block;width:100%;text-align:center;font-family:"DejaVu Sans","Segoe UI Symbol","Noto Sans Symbols 2",serif;font-size:clamp(34px,13cqw,84px);font-style:normal;font-weight:900;line-height:1;filter:drop-shadow(0 3px 1px #0008);-webkit-text-stroke:.8px #263238;transform:translateY(-1%);user-select:none}
+      .pzb-square i.b{color:#242629;text-shadow:0 1px 0 #e2e4d9,0 0 2px #171717,0 3px 2px #0009}
+      .pzb-square i.w{color:#fffdf1;-webkit-text-stroke:1.25px #58605a;text-shadow:0 1px 0 #fff,0 3px 2px #0008,1px 0 1px #59615b,-1px 0 1px #59615b}
+      .pzb-coordinate{position:absolute;z-index:2;pointer-events:none;font:700 clamp(8px,1.35vw,12px)/1 Georgia,serif;opacity:.85}
       .pzb-coordinate.rank{left:4px;top:3px}.pzb-coordinate.file{right:4px;bottom:3px}
-      .pzb-square:not(.dark) .pzb-coordinate{color:#71845a}.pzb-square.dark .pzb-coordinate{color:#e5edc7}
-      /* Xiangqi board: warm lacquered wood, fine grain, framed border and raised discs. */
-      .pzb-xq-board{position:relative;isolation:isolate;width:min(100%,620px);aspect-ratio:8/9;margin:10px auto;padding:0;background:repeating-linear-gradient(2deg,#0000 0 13px,#5d301b12 14px 16px,#fff2 17px 18px),repeating-linear-gradient(91deg,#0000 0 37px,#6a371b0d 38px 40px),linear-gradient(135deg,#9a5a31 0%,#c7834c 22%,#b36c3c 48%,#d09259 73%,#8a4d29 100%);border:9px solid #56321f;border-radius:17px;box-shadow:0 9px 24px #0008,inset 0 0 0 2px #e3b27b,inset 0 0 0 6px #784522,inset 0 0 24px #3c1f1480;overflow:hidden;touch-action:manipulation}
+      .pzb-square:not(.dark) .pzb-coordinate{color:#647d4d}.pzb-square.dark .pzb-coordinate{color:#f3f3d9}
+      /* Xiangqi: every piece has a square hit-area and a genuinely circular, centered wooden disc. */
+      .pzb-xq-board{position:relative;isolation:isolate;width:min(100%,620px);aspect-ratio:8/9;margin:10px auto;padding:0;background:repeating-linear-gradient(2deg,#0000 0 13px,#5d301b12 14px 16px,#fff2 17px 18px),repeating-linear-gradient(91deg,#0000 0 37px,#6a371b0d 38px 40px),linear-gradient(135deg,#e1bd87 0%,#d3a46e 22%,#c9945a 48%,#e4bf8a 73%,#b77e49 100%);border:9px solid #684126;border-radius:17px;box-shadow:0 9px 24px #0008,inset 0 0 0 2px #f0d09d,inset 0 0 0 6px #80502f,inset 0 0 24px #3c1f1445;overflow:hidden;touch-action:manipulation;container-type:inline-size}
       .pzb-xq-board:before{content:"";position:absolute;inset:5px;border:1px solid #f5c58b90;border-radius:8px;pointer-events:none;z-index:1}
       .pzb-xq-lines{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0}
-      .pzb-xq-point{position:absolute;transform:translate(-50%,-50%);width:11.5%;aspect-ratio:1;padding:0!important;border:0!important;border-radius:50%!important;background:transparent!important;display:grid;place-items:center;z-index:2}
-      .pzb-xq-point i{display:grid;place-items:center;width:88%;height:88%;border-radius:50%;border:2px solid #684020;background:radial-gradient(circle at 30% 22%,#fff4dc 0%,#e9c58f 42%,#bd8854 78%,#80502d 100%);box-shadow:0 4px 5px #3b241a85,inset 0 0 0 2px #fff7,inset 0 -3px 4px #61391980,0 0 0 1px #e9c18e;font-family:"Microsoft YaHei","Noto Sans CJK SC","PingFang SC",sans-serif;font-style:normal;font-weight:950;font-size:clamp(18px,4.1vw,30px);line-height:1;letter-spacing:-.04em;-webkit-text-stroke:.35px currentColor}
+      .pzb-xq-point{position:absolute;transform:translate(-50%,-50%);display:grid!important;place-items:center!important;box-sizing:border-box!important;width:11.2%!important;height:auto!important;min-width:0!important;min-height:0!important;aspect-ratio:1/1!important;padding:0!important;margin:0!important;border:0!important;border-radius:50%!important;background:transparent!important;appearance:none!important;-webkit-appearance:none!important;line-height:1!important;z-index:2}
+      .pzb-xq-point>i{box-sizing:border-box;display:flex;align-items:center;justify-content:center;flex:0 0 92%;width:92%;height:92%;min-width:0;min-height:0;aspect-ratio:1/1;border-radius:50%;overflow:hidden;border:2px solid #684020;background:radial-gradient(circle at 30% 22%,#fff8e9 0%,#f0d09b 42%,#cc995f 78%,#89552f 100%);box-shadow:0 4px 5px #3b241a85,inset 0 0 0 2px #fff8,inset 0 -3px 4px #61391980,0 0 0 1px #e9c18e;font-family:"Microsoft YaHei","Noto Sans CJK SC","PingFang SC",sans-serif;font-style:normal;font-weight:950;font-size:clamp(17px,5cqw,32px);line-height:1;letter-spacing:-.04em;white-space:nowrap;-webkit-text-stroke:.35px currentColor;}
       .pzb-xq-point i.w{color:#a31325;text-shadow:0 1px 0 #fff,0 0 1px #fff}.pzb-xq-point i.b{color:#252322;text-shadow:0 1px 0 #fff,0 0 1px #fff}
       .pzb-xq-point.selected i{box-shadow:0 0 0 4px #facc15,0 2px 3px #60381755}
       .pzb-xq-point.target i{box-shadow:0 0 0 4px #16a34a,0 2px 3px #60381755}
@@ -98,7 +98,7 @@
       .pzb-hint{display:block;margin-top:10px}.pzb-move-list{font-size:.83rem;margin-top:12px;padding:10px;background:#102236;border-radius:10px}.pzb-move-list div{margin-top:5px;line-height:1.7;overflow-wrap:anywhere}
       .pzb-resign{display:block;margin:12px auto 0}.pzb-audio-tiles audio{width:100%;height:28px}
       @media(max-width:760px){.pzb-form-grid,.pzb-main-grid{grid-template-columns:1fr}.pzb-head,.pzb-room-detail-head{align-items:flex-start;flex-direction:column}.pzb-board-wrap{width:100%}.pzb-board-head{align-items:flex-start;flex-direction:column}}
-      @media(max-width:420px){.pzb-player-strip{gap:5px;padding:6px 0}.pzb-player-card{gap:6px;padding:7px 6px}.pzb-player-badge{width:27px;height:27px;flex-basis:27px;font-size:16px}.pzb-player-meta b{font-size:.74rem}.pzb-player-meta small{font-size:.59rem}.pzb-xq-point i{font-size:clamp(15px,4vw,24px)}}
+      @media(max-width:420px){.pzb-player-strip{gap:5px;padding:6px 0}.pzb-player-card{gap:6px;padding:7px 6px}.pzb-player-badge{width:27px;height:27px;flex-basis:27px;font-size:16px}.pzb-player-meta b{font-size:.74rem}.pzb-player-meta small{font-size:.59rem}}
     `;
     document.head.appendChild(style);
   }
