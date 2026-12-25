@@ -9303,8 +9303,10 @@ async function handleGuestLogin(e) {
         });
         const snapObj = Array.isArray(snap) ? snap[0] : snap;
         if (snapErr || !snapObj || snapObj.status !== 'ok') {
-            await sbClient.rpc('revoke_guest_session_self', { p_session_id: sessionId });
-            if (typeof toast === 'function') toast(snapErr?.message || snapObj?.message || 'Không xác minh được phiên khách.', 'error');
+            // A snapshot/setup failure is not an explicit logout or owner revocation.
+            // Keep the same database identity active so a retry can reuse this session_id.
+            console.warn('[Pickleball Vân Trì] Guest snapshot unavailable; preserving session for retry:', snapErr || snapObj);
+            if (typeof toast === 'function') toast(snapErr?.message || snapObj?.message || 'Chưa tải được thông tin phòng. Dữ liệu tài khoản vẫn được giữ; vui lòng thử đăng nhập lại.', 'error');
             return;
         }
         const guestConfig = snapObj?.config || snapObj?.guest_config || {};
