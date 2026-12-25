@@ -1,7 +1,7 @@
 /* Màn hình khách chia 4 tab */
 (function () {
-  const TABS = [['live', '⚡', 'Trực tiếp'], ['reg', '📝', 'Đăng ký'], ['rank', '🏆', 'Xếp hạng'], ['me', '👤', 'Tôi']];
-  const BY_ID = { gSecLive: 'live', gSecRegister: 'reg', gSecMyReq: 'reg', gSecRank: 'rank', gSecProfile: 'me', pzGuestPayments: 'me', pzVenueReviews: 'me' };
+  const TABS = [['live', '⚡', 'Trực tiếp'], ['reg', '📝', 'Đăng ký'], ['tournament', '🏆', 'Giải đấu'], ['rank', '📊', 'Xếp hạng'], ['me', '👤', 'Tổng kết']];
+  const BY_ID = { gSecLive: 'live', gSecRegister: 'reg', gSecTournament: 'tournament', gSecMyReq: 'reg', gSecRank: 'rank', gSecProfile: 'me', pzGuestPayments: 'me', pzVenueReviews: 'me' };
   let active = 'live';
   const opened = new Set();
 
@@ -60,6 +60,19 @@
     }
   }
   function go(tab) { active = tab; apply(); window.scrollTo({ top: 0 }); }
+
+  window.pzApplyGuestTabs = apply;
+  const baseRenderGuestHomeCard = window.renderGuestHomeCard;
+  if (typeof baseRenderGuestHomeCard === 'function' && !baseRenderGuestHomeCard.__pzGuestTabsWrapped) {
+    const renderGuestHomeCardWithTabs = function (...args) {
+      const result = baseRenderGuestHomeCard.apply(this, args);
+      apply();
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => apply());
+      return result;
+    };
+    renderGuestHomeCardWithTabs.__pzGuestTabsWrapped = true;
+    window.renderGuestHomeCard = renderGuestHomeCardWithTabs;
+  }
 
   // nút tắt trên đầu trang: mở đúng tab rồi mới cuộn
   const oldScroll = window.scrollGuestSection;

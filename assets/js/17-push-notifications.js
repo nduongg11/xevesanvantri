@@ -66,8 +66,12 @@
     }catch(e){console.error('[PeakZone Push guest]',e);alert('Chưa đăng ký được: '+(e.message||e));}
   }
   async function pzEnableAdminPush(){
-    try{await subscribeForRole('admin');alert('Đã đăng ký thiết bị chủ sân nhận thông báo đơn gọi món.');}
-    catch(e){console.error('[PeakZone Push admin]',e);alert('Chưa đăng ký được: '+(e.message||e));}
+    try{
+      await subscribeForRole('admin');
+      alert('Đã đăng ký thiết bị chủ sân nhận thông báo đơn gọi món.');
+      window.dispatchEvent(new Event('pz-admin-push-enabled'));
+      return true;
+    } catch(e){console.error('[PeakZone Push admin]',e);alert('Chưa đăng ký được: '+(e.message||e));return false;}
   }
   window.pzEnablePush=pzEnablePush;window.registerPushNotifications=pzEnablePush;window.pzEnableAdminPush=pzEnableAdminPush;
   window.pzNotifyOrderPersisted=async function(orderId){
@@ -110,7 +114,8 @@
   window.pzUpdateCallStatus=async function(call,status){
     const ctx=window.PZLobbyCommunityContext?.();
     if(!ctx?.token||!call?.callId)return {ok:false,skipped:true};
-    return api({action:'call_update',p_token:ctx.token,call_id:String(call.callId),status:String(status)},SUPABASE_KEY);
+    const durationSeconds=Math.max(0,Math.min(86400,Math.floor(Number(call.durationSeconds)||0)));
+    return api({action:'call_update',p_token:ctx.token,call_id:String(call.callId),status:String(status),duration_seconds:durationSeconds},SUPABASE_KEY);
   };
   window.pzGetCallStatus=async function(callId){
     const ctx=window.PZLobbyCommunityContext?.();

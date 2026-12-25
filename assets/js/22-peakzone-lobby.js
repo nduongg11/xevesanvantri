@@ -775,7 +775,14 @@
       // Chat is persisted first; the server response carries the canonical event ID/payload.
       // Broadcast then updates connected clients without replacing the message list.
       if (event === 'chat') {
-        publishCommittedChatEvent(res);
+        // The server stores the canonical chat row, while the browser owns the
+        // optimistic clientMessageId. Attach that ID to this sender's committed
+        // response so addChat replaces the pending bubble instead of appending a
+        // second copy. The recipient still receives the canonical event normally.
+        const committed = outgoing?.clientMessageId && res?.payload
+          ? Object.assign({}, res, { payload:Object.assign({}, res.payload, { clientMessageId:String(outgoing.clientMessageId) }) })
+          : res;
+        publishCommittedChatEvent(committed);
         const kind = String(outgoing?.kind || 'text');
         const pushableKinds = new Set(['text','sticker','image','voice','voice_done','video_done']);
         if (outgoing?.directTo && Number(res?.eventId) > 0 && pushableKinds.has(kind) && typeof window.pzSendPrivateChatPush === 'function') {
@@ -1560,22 +1567,29 @@
     const eventId = Number(m.eventId) || 0;
     const messageId = String(m.messageId || '');
     // Replace an optimistic row in-place when the committed server event arrives.
-    // The clientMessageId is generated locally and persisted by SQL42.
+    // The clientMessageId is attached by post() to the sender's canonical response.
     const clientMessageId = String(m.clientMessageId || '');
     if (clientMessageId) {
       const pending = chats.find(x => x.pending && x.clientMessageId === clientMessageId);
       if (pending) {
+        // A pull/realtime overlap can deliver the canonical row before the RPC
+        // response that carries clientMessageId. Merge into that row and remove
+        // the temporary bubble instead of leaving two copies on the sender.
+        const alreadyCommitted = chats.find(x => x !== pending
+          && ((messageId && x.messageId === messageId) || (eventId && Number(x.eventId) === eventId)));
+        const target = alreadyCommitted || pending;
         const audio = typeof m.audio === 'string' && m.audio.startsWith('data:audio/') && m.audio.length <= 500000 ? m.audio : '';
         const imageData = typeof m.imageData === 'string' && /^data:image\/(?:webp|jpeg|png);base64,/i.test(m.imageData) && m.imageData.length <= 380000 ? m.imageData : '';
-        Object.assign(pending, {
-          messageId, eventId, sentAt: m.sentAt || pending.sentAt,
-          name: String(m.name || pending.name || 'Khách').slice(0,60),
+        Object.assign(target, {
+          messageId, eventId, clientMessageId, sentAt: m.sentAt || target.sentAt,
+          name: String(m.name || target.name || 'Khách').slice(0,60),
           text: String(m.text || '').slice(0,500), audio, imageData,
-          from: m.from || pending.from, directTo: m.directTo || null,
-          replyTo: m.replyTo || pending.replyTo || null,
-          kind: m.kind || pending.kind || 'text', pending: false
+          from: m.from || target.from, directTo: m.directTo || null,
+          replyTo: m.replyTo || target.replyTo || null,
+          kind: m.kind || target.kind || 'text', pending: false
         });
-        refreshChatMessage(pending);
+        if (alreadyCommitted) chats.splice(chats.indexOf(pending), 1);
+        refreshChatMessage(target);
         return;
       }
     }
@@ -1592,7 +1606,10 @@
       : null;
     chats.push({ messageId, eventId, sentAt:m.sentAt||Date.now(), name:String(m.name||'Khách').slice(0,60),
       text:poll ? poll.question : String(m.text||'').slice(0,500), audio, imageData, from:m.from, directTo:m.directTo||null,
-      replyTo:m.replyTo||null, recalled:recalledChatIds.has(messageId), reactions:[], kind:poll ? 'poll_create' : (m.kind||'text'), poll });
+      replyTo:m.replyTo||null, recalled:recalledChatIds.has(messageId), reactions:[],
+      kind:poll ? 'poll_create' : (m.kind||'text'), poll,
+      callStatus:String(m.callStatus||''), callVideo:m.callVideo===true, callId:String(m.callId||''),
+      durationSeconds:Math.max(0, Number(m.durationSeconds)||0) });
     if (chats.length > 500) { const old=chats.shift(); if(old.audioUrl){URL.revokeObjectURL(old.audioUrl);voiceObjectUrls.delete(old.audioUrl);} if(old.videoUrl){URL.revokeObjectURL(old.videoUrl);videoObjectUrls.delete(old.videoUrl);} }
     if(!loadingChatHistory)appendChatMessage(chats[chats.length-1]);
     if (!loadingChatHistory) notifyIncomingChat(chats[chats.length - 1]);
@@ -2498,6 +2515,12 @@
   const incomingCallPromptFinish = new Map();
   let pendingDirectCall = null;
   let incomingCallForAccept = null;
+  // A private call gets one persistent call-log entry when the caller ends it.
+  // The server makes that transition idempotent, so both clients cannot create
+  // duplicate history rows for the same invitation.
+  let activeDirectCallId = '';
+  let activeDirectCallIsCaller = false;
+  let activeDirectCallStartedAt = 0;
   const nativeAcceptedCallIds = new Set();
   const nativeEndRequestedCallIds = new Set();
   let activeNativeCallId = '';
@@ -3395,11 +3418,13 @@
     });
     room.on(E.Disconnected, () => {
       if (liveKitRoom !== room) return;
+      const endedDirectCall = takeActiveDirectCall();
       liveKitRoom = null; stream = null; screenStream = null; screenTrack = null;
       peers.clear(); mediaStates.clear(); liveKitRemoteStreams.clear(); liveKitRemoteScreenStreams.clear(); directCallPeerId = ''; directCallPeerName = ''; liveKitMode = 'group';
       $('pzl')?.classList.remove('pzl-direct-call-mode');
       document.querySelectorAll('#pzlVideos figure').forEach(el => el.remove());
       renderCall(); updateMeetHeader();
+      persistDirectCallHistory(endedDirectCall);
       if (tab === 'call') show('list');
       toast('Cuộc gọi đã ngắt kết nối.', 'info');
     });
@@ -3432,16 +3457,24 @@
     const mode = callMode || ((targetId || acceptFrom) ? 'direct' : 'group');
     const target = mode === 'direct' ? String(targetId || acceptFrom || '') : '';
     if (mode === 'direct' && !target) return toast('Không xác định được người nhận cuộc gọi.', 'error');
+    let room = null;
+    let outgoingCallId = '';
+    let acceptedDirectCallId = '';
+    // Capture the incoming invitation ID before connecting. The callee's
+    // incomingCallForAccept is cleared after the accept signal is sent, but the
+    // ID is also needed later to let the caller persist the completed-call log.
+    if (mode === 'direct' && acceptFrom) {
+      acceptedDirectCallId = String(incomingCallForAccept?.callId || activeNativeCallId || '');
+    }
     connectingCall = true; liveKitMode = mode; directCallPeerId = target;
     directCallPeerName = mode === 'direct' ? (member(target)?.name || chatPeerName(target) || 'Cuộc gọi riêng') : '';
     renderCall(); updateMeetHeader(); ensureLiveKitStyles();
-    let room = null;
-    let outgoingCallId = '';
     try {
       if (targetId) {
         // Ring/push first. A former member re-enters with their existing guest session
         // from the notification before the LiveKit token is requested.
         outgoingCallId = window.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
+        acceptedDirectCallId = outgoingCallId;
         pendingDirectCall = { id:target, callId:outgoingCallId, video:!!video, timer:null };
         await signal({ type:'call-invite', to:target, video:!!video, callId:outgoingCallId });
         if (tab !== 'call') show('call');
@@ -3476,6 +3509,11 @@
       bindLiveKitEvents(room);
       room.prepareConnection?.(access.url, access.token);
       await room.connect(access.url, access.token);
+      if (mode === 'direct' && acceptedDirectCallId) {
+        activeDirectCallId = acceptedDirectCallId;
+        activeDirectCallIsCaller = !!targetId;
+        activeDirectCallStartedAt = Date.now();
+      }
       if (mode === 'direct' && target) {
         try { room.localParticipant.setTrackSubscriptionPermissions(false, [{ participantIdentity:target, allowAll:true }]); }
         catch (permissionError) { console.warn('[PeakZone direct call track permissions]', permissionError); }
@@ -3501,10 +3539,11 @@
         for (const publication of participant.trackPublications.values()) if (publication.track) attachLiveKitRemoteTrack(publication.track, participant, publication);
       }
       if (targetId) {
-        // The invite has already been accepted and persisted above; do not send a second invite.
-        if (!pendingDirectCall) pendingDirectCall = { id:target, callId:outgoingCallId, video:!!video, timer:null };
+        // The caller's accepted invite ID was captured before connecting. Do not
+        // leave a ringing-state pendingDirectCall after the call is established.
       } else if (acceptFrom) {
-        const acceptedCallId = String(incomingCallForAccept?.callId || '');
+        const acceptedCallId = String(incomingCallForAccept?.callId || activeNativeCallId || '');
+        acceptedDirectCallId = acceptedCallId;
         await signal({ type:'call-accept', to:String(acceptFrom), video:!!video, ...(acceptedCallId ? { callId:acceptedCallId } : {}), ...selfMediaState() });
         incomingCallForAccept = null;
       } else {
@@ -3515,6 +3554,7 @@
       toast(mode === 'direct' ? 'Đã kết nối phòng gọi riêng.' : 'Đã tham gia phòng gọi chung.', 'success');
     } catch (error) {
       console.warn('[PeakZone LiveKit connect]', error);
+      if (acceptedDirectCallId && activeDirectCallId === acceptedDirectCallId) takeActiveDirectCall();
       if (outgoingCallId) {
         try { await window.pzUpdateCallStatus?.({ callId:outgoingCallId }, 'missed'); } catch (_) {}
         try { await signal({ type:'call-cancel', to:target, callId:outgoingCallId }); } catch (_) {}
@@ -3680,9 +3720,38 @@
     pendingDirectCall = null;
   }
 
+  function takeActiveDirectCall() {
+    if (!activeDirectCallId) return null;
+    const call = {
+      callId:activeDirectCallId,
+      isCaller:activeDirectCallIsCaller,
+      durationSeconds:activeDirectCallStartedAt ? Math.max(0, Math.round((Date.now()-activeDirectCallStartedAt)/1000)) : 0
+    };
+    activeDirectCallId = ''; activeDirectCallIsCaller = false; activeDirectCallStartedAt = 0;
+    return call;
+  }
+  function persistDirectCallHistory(call) {
+    if (!call?.callId || !me?.token) return;
+    // Both participants may request completion. The Edge Function transitions
+    // accepted -> completed atomically, so only one request creates the chat log;
+    // this also preserves history if one participant drops unexpectedly.
+    Promise.resolve(window.pzUpdateCallStatus?.({ callId:String(call.callId), durationSeconds:Number(call.durationSeconds)||0 }, 'completed'))
+      .then(async result => {
+        if (!result?.ok || result.logged === false) { if (me) await pull(); return; }
+        if (me) await pull();
+        const eventId = Number(result.event_id) || 0;
+        if (eventId && dmChannel) {
+          try { await dmChannel.send({ type:'broadcast', event:'d', payload:{ eventId } }); }
+          catch (error) { console.warn('[PeakZone direct-call history broadcast]', error); }
+        }
+      })
+      .catch(error => console.warn('[PeakZone direct-call history]', error?.message || error));
+  }
+
   function hangUp(notify = true) {
     const room = liveKitRoom;
-    const pendingId = pendingDirectCall?.id || '';
+    const endedDirectCall = takeActiveDirectCall();
+    const pendingId = pendingDirectCall?.id || ''; 
     if (nativeIncomingCallAccepted && activeNativeCallId) {
       const endingId = activeNativeCallId;
       nativeEndRequestedCallIds.add(endingId);
@@ -3708,6 +3777,7 @@
     $('pzl')?.classList.remove('pzl-direct-call-mode');
     document.querySelectorAll('#pzlVideos figure').forEach(el => el.remove());
     $('pzlVid-me')?.remove();
+    persistDirectCallHistory(endedDirectCall);
     renderCall(); updateMeetHeader();
     if (tab === 'call') show('list');
   }
