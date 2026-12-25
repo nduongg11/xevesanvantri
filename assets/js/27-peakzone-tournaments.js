@@ -20,6 +20,25 @@
   let current = null, currentId = '', partnerRows = [], isOpen = false, activePublicTab = 'overview', refreshInFlight = false;
   let publicListCache = null, publicListCacheAt = 0, adminListCache = null, adminListCacheAt = 0;
   const say = (message, type='info') => { try { toast(message, type); } catch (_) { alert(message); } };
+  function loggedInGuestIdentity() {
+    const live = window.session || null;
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem('pz_guest_session_persistent_v2') || 'null'); } catch (_) {}
+    const hasSaved = !!(saved?.sessionId && saved?.phone && saved?.courtCode);
+    const hasLive = !!(live?.role === 'guest' && live.sessionId && live.phone && live.courtCode);
+    if (hasLive && hasSaved) {
+      const digits = value => String(value || '').replace(/\D/g, '');
+      const sameIdentity = digits(live.phone) === digits(saved.phone)
+        && String(live.courtCode).toUpperCase() === String(saved.courtCode).toUpperCase();
+      // On the same signed-in identity, the persisted record is the latest login
+      // record; it prevents an older in-memory session ID from shadowing a newer one.
+      if (sameIdentity) return { ...saved, role: 'guest' };
+      return live;
+    }
+    if (hasLive) return live;
+    if (hasSaved) return { ...saved, role: 'guest' };
+    return null;
+  }
   async function auth() {
     if (ownerMode()) {
       let token = ownerToken();
@@ -27,9 +46,9 @@
       if (!token || token === 'absent') throw new Error('Không lấy được phiên chủ sân. Hãy đăng nhập chủ sân trước.');
       return { p_owner: token };
     }
-    // Use the stable PEAKZONE login session, not the short-lived lobby-presence token.
-    // Logged-in guests can browse/register tournaments without entering Sảnh chờ or Trà đá.
-    const s = window.session || null;
+    // A valid PEAKZONE login is sufficient. Do not require lobby presence,
+    // pz_lobby_members, last_seen heartbeat, or a short-lived lobby token.
+    const s = loggedInGuestIdentity();
     if (s?.role === 'guest' && s.sessionId && s.phone && s.courtCode) {
       return {
         p_session_id: String(s.sessionId),
@@ -38,9 +57,7 @@
         p_display_name: String(s.name || '')
       };
     }
-    const ctx = guestContext();
-    if (ctx?.token) return { p_token: ctx.token };
-    throw new Error('Bạn cần đăng nhập PEAKZONE trước khi xem hoặc đăng ký giải đấu. Không cần vào Sảnh chờ hoặc Trà đá.');
+    throw new Error('Bạn cần đăng nhập tài khoản PEAKZONE còn hiệu lực trước khi xem hoặc đăng ký giải. Không cần vào Sảnh chờ hoặc Trà đá.');
   }
   async function api(action, extra={}) {
     const credentials = await auth();
@@ -75,7 +92,7 @@
   function setBody(html,title='Giải đấu Pickleball'){ $('pztTitle').textContent=title;$('pztBody').innerHTML=html; }
   function tournamentCard(t) { return `<article class="pzt-card pzt-list"><div class="pzt-row"><div><div class="font-extrabold text-base">${esc(t.name)}</div><div class="pzt-muted">${date(t.starts_at)} · ${esc(t.venue||'Chưa công bố địa điểm')}</div></div><span class="pzt-chip">${esc(statusLabels[t.status]||t.status)}</span></div><div class="pzt-muted">${esc(t.description||'')} </div><div class="pzt-row"><span class="text-xs text-slate-300">${(t.categories||[]).map(c=>esc(c.label)).join(' · ')}</span><span class="text-xs text-lime-300 font-bold">${fmt(t.fee)} · ${Number(t.capacity||0)} suất</span></div><div class="pzt-row"><button class="pzt-btn" data-pzt-detail="${esc(t.id)}">Xem giải đấu →</button></div></article>`; }
   function renderPublicList(list) {
-    setBody(`<div class="pzt-row"><div><h3 class="font-extrabold text-lg">Giải đấu tại Vân Trì</h3><p class="pzt-muted">Đăng ký bằng tài khoản PEAKZONE đang dùng trong Sảnh chờ hoặc Trà đá Vân Trì.</p></div><button class="pzt-btn alt" data-pzt-refresh>↻ Làm mới</button></div>${list.length?list.map(tournamentCard).join(''):'<div class="pzt-empty">Hiện chưa có giải đấu công khai.</div>'}`);
+    setBody(`<div class="pzt-row"><div><h3 class="font-extrabold text-lg">Giải đấu tại Vân Trì</h3><p class="pzt-muted">Đăng ký bằng tài khoản PEAKZONE đã đăng nhập. Không cần đang ở Sảnh chờ hoặc Trà đá Vân Trì.</p></div><button class="pzt-btn alt" data-pzt-refresh>↻ Làm mới</button></div>${list.length?list.map(tournamentCard).join(''):'<div class="pzt-empty">Hiện chưa có giải đấu công khai.</div>'}`);
   }
   async function fetchPublicList() {
     const res=await api('list'); publicListCache=res.tournaments||[]; publicListCacheAt=Date.now();
