@@ -546,7 +546,19 @@
     connect();
     await refresh();
     // The Realtime SUBSCRIBED callback performs the one initial history load.
-    window.dispatchEvent(new CustomEvent('pz-lobby-ready'));
+    window.dispatchEvent(new CustomEvent('pz-lobby-ready', { detail:{ court:me?.court, memberId:me?.id, isOwnerLounge:!!me?.isOwnerLounge } }));
+    // Wait for the current browser PushSubscription to be linked to this exact
+    // lobby member before the room is considered ready for direct messages.
+    try {
+      if (typeof window.pzLinkCurrentPushMember === 'function') {
+        const linkResult = await window.pzLinkCurrentPushMember();
+        if (linkResult?.skipped && linkResult.skipped !== 'no_push_subscription' && linkResult.skipped !== 'lobby_not_ready') {
+          console.warn('[PeakZone push member link skipped]', linkResult);
+        }
+      }
+    } catch (pushLinkError) {
+      console.warn('[PeakZone push member link]', pushLinkError);
+    }
     try {
       const pushedChat = new URLSearchParams(location.search).get('pz_open_chat') === '1';
       if (pushedChat) {
@@ -759,7 +771,10 @@
       });
   }
   const myName = () => me?.isOwnerLounge ? 'Chủ sân' : ((cache[me.room] || []).find(e => e.id === me.id)?.name || session.name || 'Khách');
-  window.PZLobbyCommunityContext = () => me && ({ token:me.token, id:me.id, room:me.room, court:me.court, phone:me.phone, name:myName() });
+  window.PZLobbyCommunityContext = () => me && ({
+    token:me.token, id:me.id, memberId:me.id, room:me.room, court:me.court,
+    phone:me.phone, name:myName(), isOwnerLounge:!!me.isOwnerLounge
+  });
   const send = (event, payload) => channel && channel.send({ type: 'broadcast', event, payload: Object.assign({ from: me.id, name: myName() }, payload) });
   async function post(event, payload) {
     const outgoing = event === 'rtc'
@@ -789,6 +804,7 @@
           // Persisted DM is already safe. Push is a non-blocking background side effect;
           // never delay the sender's chat UI for an offline notification attempt.
           window.pzSendPrivateChatPush({ eventId:Number(res.eventId), targetMemberId:String(outgoing.directTo) })
+            .then(result => { if (result?.skipped || Number(result?.sent || 0) === 0) console.info('[PeakZone private chat push result]', result); })
             .catch(error => console.warn('[PeakZone private chat push]', error));
         }
       }
@@ -4954,7 +4970,7 @@
   /* ---------- Nút mở sảnh chờ: luôn hiện khi đã đăng nhập ---------- */
   const fab = document.createElement('button');
   fab.id = 'pzlFab'; fab.type = 'button'; fab.textContent = '⏳ Sảnh chờ'; fab.hidden = true;
-  fab.style.cssText = 'position:fixed;right:12px;bottom:calc(180px + env(safe-area-inset-bottom,0px));z-index:9999;background:#65a30d;color:#fff;font-weight:700;font-size:14px;padding:12px 16px;border-radius:999px;box-shadow:0 4px 14px #0008';
+  fab.style.cssText = 'position:fixed;right:12px;bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:9999;background:#65a30d;color:#fff;font-weight:700;font-size:12px;line-height:1.2;padding:8px 12px;border-radius:999px;box-shadow:0 4px 14px #0008;white-space:nowrap;min-height:34px';
   async function openLobby() {
     if (session?.role === 'admin') {
       if (me?.isOwnerLounge && $('pzl')) { $('pzl').hidden = false; syncChatFabVisibility(); return true; }
