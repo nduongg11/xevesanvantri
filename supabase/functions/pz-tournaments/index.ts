@@ -21,15 +21,30 @@ async function sha256(v: string) { return toHex(new Uint8Array(await crypto.subt
 function publicUrl(db: any, path: string | null | undefined) { return path ? db.storage.from('pz-tournaments').getPublicUrl(path).data.publicUrl : ''; }
 
 async function guestAuth(db: any, token: string) {
-  if (!token || token.length < 40 || token.length > 200) throw new Error('Phiên người chơi không hợp lệ. Hãy vào lại Sảnh chờ hoặc Trà đá Vân Trì.');
+  if (!token || token.length < 40 || token.length > 200) throw new Error('Phiên người chơi không hợp lệ.');
   const hash = await sha256(token);
   const { data:m, error:me } = await db.from('pz_lobby_members').select('id,session_id,court_code,room_code,phone,display_name,last_seen,left_at')
     .eq('token_hash',hash).is('left_at',null).gt('last_seen',new Date(Date.now()-3*60*1000).toISOString()).maybeSingle();
-  if (me || !m) throw new Error('Phiên người chơi đã hết hạn. Hãy vào lại phòng.');
+  if (me || !m) throw new Error('Phiên phòng không còn hoạt động.');
   const { data:g, error:ge } = await db.from('guest_sessions').select('id,court_code,room_code,phone_hash,status,expires_at')
     .eq('id',m.session_id).eq('status','active').gt('expires_at',new Date().toISOString()).maybeSingle();
   if (ge || !g || g.court_code!==m.court_code || g.room_code!==m.room_code || !g.phone_hash) throw new Error('Tài khoản PEAKZONE không còn phiên hoạt động.');
   return { member:m, guest:g, court:String(m.court_code).toUpperCase(), room:String(m.room_code).toUpperCase() };
+}
+
+// Tournament registration is available to any currently signed-in PEAKZONE guest,
+// even when they are not present in the lobby. The persistent guest_sessions row
+// is bound to both the unguessable session UUID and the normalized phone hash.
+async function persistentGuestAuth(db:any, sessionId:string, phoneValue:string, courtValue:string, displayName:string) {
+  const sid=safe(sessionId,64), phone=digits(phoneValue), court= safe(courtValue,32).toUpperCase();
+  if(!uuidRe.test(sid) || phone.length<9 || phone.length>15 || !court) throw new Error('Không xác thực được tài khoản PEAKZONE. Hãy đăng nhập lại.');
+  const phoneHash=await sha256('peakzone:phone:'+phone);
+  const {data:g,error}=await db.from('guest_sessions').select('id,user_id,court_code,room_code,phone_hash,status,expires_at')
+    .eq('id',sid).eq('court_code',court).eq('phone_hash',phoneHash).eq('status','active')
+    .gt('expires_at',new Date().toISOString()).maybeSingle();
+  if(error) throw error;
+  if(!g) throw new Error('Phiên đăng nhập PEAKZONE đã hết hạn. Hãy đăng nhập lại; không cần vào Sảnh chờ để đăng ký giải.');
+  return {member:{display_name:safe(displayName,60)||'Thành viên'},guest:g,court:String(g.court_code).toUpperCase(),room:String(g.room_code||'').toUpperCase()};
 }
 async function ownerCourt(db: any, token: string) {
   if (!token || token.length < 40 || token.length > 200) throw new Error('Không có phiên xác thực chủ sân.');
@@ -128,8 +143,12 @@ async function handle(req:Request):Promise<Response>{
     const input=await req.json();const action=String(input.action||'list');const db=createClient(url,key,{auth:{persistSession:false}});
     let owner=false,court='',profile:any=null,auth:any=null;
     if(input.p_owner){court=await ownerCourt(db,String(input.p_owner));owner=true;}
+    else if(input.p_session_id && input.p_phone && input.p_court_code){
+      auth=await persistentGuestAuth(db,String(input.p_session_id),String(input.p_phone),String(input.p_court_code),String(input.p_display_name||''));
+      court=auth.court;profile=await ensureProfile(db,auth);
+    }
     else if(input.p_token){auth=await guestAuth(db,String(input.p_token));court=auth.court;profile=await ensureProfile(db,auth);}
-    else return json(req,{error:'Cần phiên PEAKZONE hợp lệ.'},401);
+    else return json(req,{error:'Bạn cần đăng nhập tài khoản PEAKZONE để sử dụng Giải đấu.'},401);
 
     if(action==='list'){
       let q=db.from('pz_tournaments').select('id,name,cover_path,description,starts_at,venue,registration_deadline,fee,capacity,format,status,prize,published,created_at').eq('court_code',court).order('starts_at',{ascending:false});

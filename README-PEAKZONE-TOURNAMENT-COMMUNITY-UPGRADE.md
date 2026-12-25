@@ -87,3 +87,13 @@ Các kiểm tra tĩnh đã chạy trong bản làm việc:
 - `supabase/config.toml`
 - `index.html`
 - `tests/verify-pz-tournament-bracket.mjs`
+
+
+## 8. Bản vá đăng ký giải không cần đang ở Sảnh chờ + giao diện cờ
+
+- Người chơi PEAKZONE đã đăng nhập được xác thực bằng `guest_sessions.id` + số điện thoại đã băm + `court_code`; không còn yêu cầu `pz_lobby_members.last_seen` trong 3 phút hoặc `left_at IS NULL` để xem/đăng ký giải. Phiên đăng nhập phải còn hạn và đang active.
+- Không cần migration mới cho thay đổi này; cần Deploy lại `supabase/functions/pz-tournaments/index.ts` và cập nhật `assets/js/27-peakzone-tournaments.js`.
+- `index.html` đã tăng phiên bản cache của các script giải đấu và bàn cờ.
+- Giao diện cờ tướng dùng nền gỗ, quân gỗ có chữ Hán truyền thống và sông 楚河 / 漢界; giao diện cờ vua dùng ô xanh-kem, quân lớn tương phản, ký hiệu tọa độ và thẻ tên/trạng thái hai người chơi.
+- Bộ đếm thời gian ván cờ chưa được triển khai trong backend hiện tại; không hiển thị số phút giả. Muốn có đồng hồ đếm ngược như hình mẫu phải bổ sung lựa chọn thời gian và lưu đồng hồ phía máy chủ.
+- Yêu cầu này vẫn cần phiên đăng nhập PEAKZONE hợp lệ; không mở đăng ký nặc danh. Phiên khách được xác thực bằng UUID phiên và số điện thoại, nhưng hệ thống hiện chưa có OTP để chứng minh chủ sở hữu số điện thoại.
