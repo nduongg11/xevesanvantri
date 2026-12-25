@@ -169,35 +169,37 @@ async function handle(req: Request): Promise<Response> {
       if (error) throw error;
       const postIds = (posts || []).map((p: any) => p.id);
       const profileIds = [...new Set((posts || []).map((p: any) => p.author_profile_id))];
-      let profiles: any[] = [], reactions: any[] = [], comments: any[] = [];
-      if (profileIds.length) {
-        const { data, error: e } = await db.from('pz_community_profile_public').select('id,display_name,avatar_path').in('id', profileIds);
-        if (e) throw e; profiles = data || [];
-      }
-      if (postIds.length) {
-        const [r, c] = await Promise.all([
-          db.from('pz_community_reactions').select('post_id,profile_id,reaction').in('post_id', postIds),
-          db.from('pz_community_comments').select('post_id,id,profile_id,parent_comment_id,content,created_at').in('post_id', postIds).eq('is_deleted', false).order('created_at', { ascending: true }),
-        ]);
-        if (r.error) throw r.error; if (c.error) throw c.error;
-        reactions = r.data || []; comments = c.data || [];
-      }
-      const commentProfiles = [...new Set(comments.map((c: any) => c.profile_id))];
-      let commentPeople: any[] = [];
-      if (commentProfiles.length) {
-        const { data, error: e } = await db.from('pz_community_profile_public').select('id,display_name,avatar_path').in('id', commentProfiles);
-        if (e) throw e; commentPeople = data || [];
-      }
+      const [profileResult, statsResult] = await Promise.all([
+        profileIds.length
+          ? db.from('pz_community_profile_public').select('id,display_name,avatar_path').in('id', profileIds)
+          : Promise.resolve({ data: [], error: null }),
+        postIds.length
+          ? db.rpc('pz_community_feed_stats', { p_post_ids: postIds, p_profile_id: profile.id })
+          : Promise.resolve({ data: [], error: null }),
+      ]);
+      if (profileResult.error) throw profileResult.error;
+      if (statsResult.error) throw new Error('Không tải được thống kê cộng đồng: ' + statsResult.error.message);
+      const profiles: any[] = profileResult.data || [];
+      const feedStats: any[] = statsResult.data || [];
       const pMap = new Map(profiles.map((p: any) => [p.id, p]));
-      const cpMap = new Map(commentPeople.map((p: any) => [p.id, p]));
+      const statsMap = new Map(feedStats.map((row: any) => [row.post_id, row]));
       const items = (posts || []).map((p: any) => {
         const author: any = pMap.get(p.author_profile_id);
-        const rs = reactions.filter((x: any) => x.post_id === p.id);
-        const cs = comments.filter((x: any) => x.post_id === p.id);
-        return { ...p, author: author ? { id: author.id, display_name: author.display_name, avatar_url: publicUrl(db, author.avatar_path) } : null,
+        const stats: any = statsMap.get(p.id) || {};
+        const counts = stats.reaction_counts && typeof stats.reaction_counts === 'object' ? stats.reaction_counts : {};
+        const preview = Array.isArray(stats.comments_preview) ? stats.comments_preview.map((c: any) => ({
+          id:c.id, content:c.content, parent_comment_id:c.parent_comment_id, created_at:c.created_at,
+          author_name:c.author_name || 'Thành viên', avatar_url:publicUrl(db,c.avatar_path || null),
+        })) : [];
+        return { ...p,
+          author: author ? { id: author.id, display_name: author.display_name, avatar_url: publicUrl(db, author.avatar_path) } : null,
           media: (Array.isArray(p.media) ? p.media : []).map((m: any) => ({ ...m, url: publicUrl(db, m.path) })),
-          reaction_count: rs.length, reaction_counts: rs.reduce((acc: Record<string,number>, x: any) => { acc[x.reaction]=(acc[x.reaction]||0)+1; return acc; }, {}), my_reaction: rs.find((x: any) => x.profile_id === profile.id)?.reaction || null,
-          comment_count: cs.length, comments_preview: cs.slice(-2).map((c: any) => { const u: any = cpMap.get(c.profile_id); return { id:c.id,content:c.content,parent_comment_id:c.parent_comment_id,created_at:c.created_at,author_name:u?.display_name || 'Thành viên',avatar_url:publicUrl(db,u?.avatar_path) }; }) };
+          reaction_count: Object.values(counts).reduce((sum: number, value: any) => sum + Number(value || 0), 0),
+          reaction_counts: counts,
+          my_reaction: stats.my_reaction || null,
+          comment_count: Number(stats.comment_count || 0),
+          comments_preview: preview,
+        };
       });
       return json({ ok: true, profile, items, has_more: items.length === limit, next_before: items.length ? items[items.length - 1].created_at : null });
     }

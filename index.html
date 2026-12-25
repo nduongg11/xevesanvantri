@@ -12083,12 +12083,12 @@ document.addEventListener('DOMContentLoaded',syncBellVisibility);
 <style>body.pz-guest-mode :is([onclick^="openAddPlayerModal"],[onclick="openManualMatchModal()"],[onclick="autoPairMatch()"]){display:none!important}</style>
 <script src="/assets/js/21-peakzone-games.js"></script>
 <script src="/assets/js/21-peakzone-game.js"></script>
-    <script src="/assets/js/22-peakzone-lobby.js?v=20261225-stable-guest-identity-callfix-02"></script>
+    <script src="/assets/js/22-peakzone-lobby.js?v=20261225-dm-push-perf-01"></script>
     <script src="/assets/js/23-peakzone-public-boardrooms.js?v=20261224-piece-clarity-01"></script>
-<script src="/assets/js/17-push-notifications.js?v=20261225-stable-guest-identity-callfix-02"></script>
-<script src="/assets/js/25-peakzone-community.js?v=20261225-reaction-picker-comments-preview-03"></script>
+<script src="/assets/js/17-push-notifications.js?v=20261225-dm-push-perf-01"></script>
+<script src="/assets/js/25-peakzone-community.js?v=20261225-feed-fast-dm-push-01"></script>
 <script src="/assets/js/26-peakzone-native-calls.js?v=20261225-native-bridge-register-cancel-02"></script>
-<script src="/assets/js/27-peakzone-tournaments.js?v=20261225-tournaments-v1"></script>
+<script src="/assets/js/27-peakzone-tournaments.js?v=20261225-tournament-fast-dm-push-01"></script>
 <script>
 /* Khách trong phòng được điều phối trận của chính phòng đó */
 (function(){
@@ -12148,7 +12148,7 @@ document.addEventListener('DOMContentLoaded',syncBellVisibility);
 // can receive supported notifications. The worker intentionally does not cache app data.
 (function () {
   if (!('serviceWorker' in navigator) || location.protocol !== 'https:') return;
-  const register = () => navigator.serviceWorker.register('/service-worker.js', { scope: '/' })
+  const register = () => navigator.serviceWorker.register('/service-worker.js?v=20261225-dm-push-01', { scope: '/' })
     .catch(error => console.warn('[PEAKZONE service worker]', error));
   if (document.readyState === 'complete') register();
   else window.addEventListener('load', register, { once: true });

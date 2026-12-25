@@ -10,6 +10,7 @@ self.addEventListener('push', event => {
   catch (_) { payload = { body: event.data ? event.data.text() : '' }; }
 
   const isCall = payload.kind === 'call';
+  const isChat = payload.kind === 'chat';
   const callId = String(payload.call_id || '');
   if (payload.kind === 'call_cancel' && callId) {
     event.waitUntil(self.registration.getNotifications({ tag: `pz-call-${callId}` }).then(items => items.forEach(item => item.close())));
@@ -25,7 +26,7 @@ self.addEventListener('push', event => {
     image: isCall && /^https:\/\//i.test(String(payload.caller_avatar || '')) ? payload.caller_avatar : undefined,
     tag: String(payload.tag || (callId ? `pz-call-${callId}` : 'pz-notice')),
     data: {
-      url, kind: isCall ? 'call' : 'notice', callId,
+      url, kind: isCall ? 'call' : (isChat ? 'chat' : 'notice'), callId,
       callerName: String(payload.caller_name || ''),
       callerAvatar: String(payload.caller_avatar || ''),
       callerMemberId: String(payload.caller_member_id || ''),
@@ -33,8 +34,8 @@ self.addEventListener('push', event => {
       expiresAt: String(payload.expires_at || '')
     },
     silent: false,
-    vibrate: isCall ? [400, 180, 400, 180, 800] : [250, 120, 250],
-    renotify: isCall,
+    vibrate: isCall ? [400, 180, 400, 180, 800] : (isChat ? [180, 100, 180] : [250, 120, 250]),
+    renotify: isCall || isChat,
     requireInteraction: isCall && payload.require_interaction !== false,
     actions: isCall ? [
       { action: 'open-call', title: 'Mở để nhận cuộc gọi' },
@@ -44,10 +45,10 @@ self.addEventListener('push', event => {
   const expires = Date.parse(options.data.expiresAt || '');
   if (isCall && expires && expires <= Date.now()) return;
   event.waitUntil((async () => {
-    if (isCall) {
+    if (isCall || isChat) {
       const windows = await self.clients.matchAll({ type:'window', includeUncontrolled:true });
       const visibleAndFocused = windows.some(client => client.visibilityState === 'visible' && client.focused === true);
-      if (visibleAndFocused) return; // RTC handles the in-app incoming-call UI.
+      if (visibleAndFocused) return; // In-app realtime already handles foreground messages/calls.
     }
     await self.registration.showNotification(String(payload.title || (isCall ? 'Cuộc gọi đến' : 'PEAKZONE')), options);
   })());

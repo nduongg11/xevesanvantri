@@ -131,6 +131,86 @@ async function handle(req: Request): Promise<Response> {
     if (stateError || !stateRow?.data) return json({ error: 'Không xác minh được cấu hình chủ sân trên máy chủ.' }, 403);
     const settings = (stateRow.data as Record<string, any>)?.settings || {};
 
+    // Private-message push. Sender token, persisted event, recipient member and
+    // destination phone are all resolved from database records; the client cannot
+    // choose an arbitrary phone number or push endpoint.
+    if (action === 'chat_push') {
+      const senderToken = String(input.p_token || '');
+      const eventIdRaw = String(input.event_id || '');
+      const targetMemberId = String(input.target_member_id || '');
+      const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      if (!senderToken || senderToken.length < 40 || senderToken.length > 200 || !/^\d{1,18}$/.test(eventIdRaw) || !uuidRe.test(targetMemberId)) {
+        return json({ error: 'Yêu cầu thông báo tin nhắn riêng không hợp lệ.' }, 400);
+      }
+      const senderHash = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(senderToken))));
+      const { data: sender, error: senderError } = await db.from('pz_lobby_members')
+        .select('id,session_id,court_code,room_code,phone,display_name,last_seen,left_at')
+        .eq('token_hash', senderHash).eq('court_code', courtCode).is('left_at', null)
+        .gt('last_seen', new Date(Date.now() - 3 * 60 * 1000).toISOString()).maybeSingle();
+      if (senderError || !sender) return json({ error: 'Phiên người gửi đã hết hạn.' }, 401);
+      const { data: senderSession } = await db.from('guest_sessions')
+        .select('id,status,expires_at,court_code,room_code')
+        .eq('id', sender.session_id).eq('status', 'active').gt('expires_at', new Date().toISOString()).maybeSingle();
+      if (!senderSession || senderSession.court_code !== sender.court_code || senderSession.room_code !== sender.room_code) {
+        return json({ error: 'Phiên người gửi không còn hiệu lực.' }, 401);
+      }
+      const { data: eventRow, error: eventError } = await db.from('pz_room_events')
+        .select('id,event_type,payload,member_id,court_code,room_code')
+        .eq('id', Number(eventIdRaw)).eq('court_code', sender.court_code).eq('room_code', sender.room_code)
+        .eq('member_id', sender.id).eq('event_type', 'chat').maybeSingle();
+      if (eventError || !eventRow) return json({ error: 'Không tìm thấy tin nhắn đã lưu.' }, 404);
+      const chatPayload = eventRow.payload || {};
+      const kind = String(chatPayload.kind || 'text');
+      const allowedKinds = new Set(['text','sticker','image','voice','voice_done','video_done']);
+      if (String(chatPayload.directTo || '') !== targetMemberId || !allowedKinds.has(kind)) {
+        return json({ error: 'Tin nhắn này không phải tin nhắn riêng đủ điều kiện gửi thông báo.' }, 403);
+      }
+      const { data: recipient, error: recipientError } = await db.from('pz_lobby_members')
+        .select('id,court_code,room_code,phone,display_name')
+        .eq('id', targetMemberId).eq('court_code', sender.court_code).eq('room_code', sender.room_code).maybeSingle();
+      if (recipientError || !recipient) return json({ error: 'Không tìm thấy người nhận tin nhắn.' }, 404);
+      const recipientPhone = String(recipient.phone || '').replace(/\D/g, '').slice(0, 12);
+      const senderPhone = String(sender.phone || '').replace(/\D/g, '').slice(0, 12);
+      if (recipientPhone.length < 9 || recipientPhone === senderPhone) return json({ ok: true, sent: 0, skipped: 'recipient_phone_unavailable' });
+      const { data: subscriptions, error: subscriptionError } = await db.from('pz_push_subscriptions')
+        .select('id,endpoint,p256dh,auth').eq('court_code', sender.court_code).eq('role', 'guest').eq('player_phone', recipientPhone);
+      if (subscriptionError) return json({ error: 'Không đọc được thiết bị đã đăng ký của người nhận.' }, 500);
+      if (!subscriptions?.length) return json({ ok: true, sent: 0, failed: 0, skipped: 'recipient_push_not_registered' });
+
+      // Idempotency: a retried request for the same chat event must not spam devices.
+      const { error: logInsertError } = await db.from('pz_chat_push_deliveries').insert({
+        event_id: Number(eventIdRaw), court_code: sender.court_code, recipient_phone: recipientPhone, status: 'sending'
+      });
+      if (logInsertError?.code === '23505') {
+        const { data: prior } = await db.from('pz_chat_push_deliveries').select('status,sent_count,failed_count')
+          .eq('event_id', Number(eventIdRaw)).maybeSingle();
+        if (prior?.status === 'sent' || prior?.status === 'sending') {
+          return json({ ok: true, sent: Number(prior.sent_count || 0), failed: Number(prior.failed_count || 0), duplicate: true });
+        }
+        await db.from('pz_chat_push_deliveries').update({ status: 'sending', updated_at: new Date().toISOString() })
+          .eq('event_id', Number(eventIdRaw));
+      } else if (logInsertError) {
+        return json({ error: 'Không tạo được nhật ký gửi thông báo.' }, 500);
+      }
+      webpush.setVapidDetails('https://xevesanvantri.netlify.app', vapidPublicKey, vapidPrivateKey);
+      let result: { sent:number; failed:number; removed:number };
+      try {
+        result = await pushTo(db, subscriptions || [], {
+          title: `Tin nhắn từ ${String(sender.display_name || 'Thành viên').slice(0, 50)}`,
+          body: 'Bạn có tin nhắn riêng mới trên PEAKZONE.',
+          kind: 'chat', url: '/?pz_open_chat=1', event_id: eventIdRaw, tag: `pz-chat-${eventIdRaw}`,
+        }, { TTL: 86400, urgency: 'normal' });
+      } catch (pushError) {
+        await db.from('pz_chat_push_deliveries').update({ status: 'failed', updated_at: new Date().toISOString() })
+          .eq('event_id', Number(eventIdRaw));
+        throw pushError;
+      }
+      await db.from('pz_chat_push_deliveries').update({
+        status: result.sent > 0 ? 'sent' : 'failed', sent_count: result.sent, failed_count: result.failed, updated_at: new Date().toISOString()
+      }).eq('event_id', Number(eventIdRaw));
+      return json({ ok: true, ...result });
+    }
+
     // A PWA opened from a Web Push deep link must revalidate the invite before
     // showing an accept/reject prompt. No caller or room data is trusted from URL params.
     if (action === 'call_lookup') {
